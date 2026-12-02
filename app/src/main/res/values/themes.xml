@@ -7,6 +7,9 @@
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowBackground">@android:color/black</item>
     </style>
+    <style name="Theme.Sonar.Starting" parent="Theme.Sonar">
+        <item name="android:windowBackground">@drawable/sonar_starting_window</item>
+    </style>
     <!-- A playlist cover in the widget's bottom row; see widget_sonar. -->
     <style name="WidgetPlaylist">
         <item name="android:layout_width">0dp</item>

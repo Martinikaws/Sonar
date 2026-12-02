@@ -859,8 +859,12 @@ class YouTubeBackend(private val account: YouTubeAccount) : MusicBackend {
 
     override suspend fun addToPlaylist(playlistUri: String, trackUri: String) {
         withContext(Dispatchers.IO) {
-            val playlistId = playlistUri.removePrefix(PLAYLIST_PREFIX)
+            check(account.isSignedIn) { "YouTube Music sign-in required" }
+            require(playlistUri.startsWith(PLAYLIST_PREFIX))
+            require(trackUri.startsWith(TRACK_PREFIX) || trackUri.startsWith(VIDEO_PREFIX))
+            val playlistId = playlistUri.removePrefix(PLAYLIST_PREFIX).removePrefix("VL")
             val videoId = videoIdOfUri(trackUri)
+            require(playlistId.isNotBlank() && videoId.isNotBlank())
             if (playlistId == LIKED_MUSIC_ID) {
                 YouTube.likeVideo(videoId, like = true).getOrThrow()
             } else {

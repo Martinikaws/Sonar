@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="market_installed">Installed</string>
+    <string name="market_discover">Discover</string>
+    <string name="market_updates">Updates</string>
+    <string name="market_sources">Sources</string>
+    <string name="market_search">Search extensions</string>
+    <string name="market_no_matches">No extensions match your search.</string>
+    <string name="market_back">Back to extensions</string>
+    <string name="market_about">About</string>
+    <string name="market_details">Details</string>
+    <string name="market_manage">Manage</string>
+    <string name="market_identifier">ID: %1$s</string>
+    <string name="market_source">Source: %1$s</string>
+    <string name="market_checksum">SHA-256: %1$s</string>
+    <string name="market_update_available">Update available</string>
+    <string name="market_update_version">Update from %1$s to %2$s</string>
+    <string name="market_enabled">Enabled</string>
+    <string name="market_disabled">Disabled</string>
+    <string name="market_discovery_sources">Built-in catalog, GitHub, GitLab and Codeberg</string>
+    <string name="market_not_listed">This extension is no longer listed.</string>
+    <string name="market_open_installed">Manage installed extension</string>
+</resources>

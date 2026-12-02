@@ -14,6 +14,7 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import app.sonar.auth.SpotifyOAuth
 import app.sonar.auth.TokenStore
+import app.sonar.data.validShuffleOrder
 import app.sonar.data.CatalogTrack
 import app.sonar.audiosource.AudioSource
 import app.sonar.audiosource.chooseTrackSource
@@ -227,7 +228,10 @@ class PlaybackService : MediaLibraryService() {
         val current = player.currentMediaItem?.mediaId ?: return
         val nextIndex = player.nextMediaItemIndex.takeIf { it != androidx.media3.common.C.INDEX_UNSET } ?: return
         val next = player.getMediaItemAt(nextIndex).mediaId
-        if (next == current || (!next.startsWith("spotify:track:") && !next.startsWith("spotify:episode:"))) return
+        if (next == current) return
+        if (!next.startsWith("spotify:track:") && !next.startsWith("spotify:episode:") &&
+            !app.sonar.data.LocalLibrary.isSpotifyLocal(next)
+        ) return
         val target = if (downloadedHere(next)) PlayerKind.SPOTIFY else PlayerKind.SOLOIST
         if (target == playerKind) return
         val duration = player.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0 } ?: return
@@ -461,6 +465,13 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var quality: app.sonar.data.QualityStore
     private lateinit var crossfade: app.sonar.data.CrossfadeStore
     private var saveJob: Job? = null
+
+    /** The debounced save waiting to be made; see [scheduleSavePlayback]. */
+    private var pendingSave: Job? = null
+
+    /** Which snapshot is the newest, so an older one never lands on top of it. */
+    private val saveGeneration = java.util.concurrent.atomic.AtomicLong()
+    private val saveLock = Any()
 
     private val playbackHost = object : app.sonar.backend.PlaybackHost {
         override val context get() = this@PlaybackService
@@ -914,6 +925,8 @@ class PlaybackService : MediaLibraryService() {
     private enum class PlayerKind {
         SPOTIFY, YOUTUBE, LOCAL, VIDEO, SPOTIFY_WEB, SOLOIST,
         SPOTIFY_YOUTUBE_AUDIO, SPOTIFY_FLAC_AUDIO, SPOTIFY_VIA_YOUTUBE, SPOTIFY_UNAVAILABLE,
+        /** Spotify's own web player in a hidden page: the audio of a Free account. */
+        SPOTIFY_PAGE,
     }
 
     /** Soloist was let go of for the network gone; it is taken back with the network. */
@@ -923,7 +936,11 @@ class PlaybackService : MediaLibraryService() {
         set(value) {
             field = value
             // The badge follows the player in front, including a matched FLAC source.
-            StreamQuality.setFront(value == PlayerKind.SOLOIST, flac = value == PlayerKind.SPOTIFY_FLAC_AUDIO)
+            StreamQuality.setFront(
+                soloist = value == PlayerKind.SOLOIST,
+                flac = value == PlayerKind.SPOTIFY_FLAC_AUDIO,
+                local = value == PlayerKind.LOCAL,
+            )
         }
 
     /**
@@ -984,7 +1001,7 @@ class PlaybackService : MediaLibraryService() {
                 val metadata = playing?.mediaMetadata?.buildUpon()?.setDurationMs(null)?.build()
 
                 routedAudioBeforeVideo = when (playerKind) {
-                    PlayerKind.SPOTIFY_VIA_YOUTUBE, PlayerKind.SPOTIFY_UNAVAILABLE -> playerKind
+                    PlayerKind.SPOTIFY_VIA_YOUTUBE, PlayerKind.SPOTIFY_UNAVAILABLE, PlayerKind.SPOTIFY_PAGE -> playerKind
                     PlayerKind.SOLOIST -> playerKind.takeIf { !soloistWanted() }
                     else -> null
                 }
@@ -1192,6 +1209,20 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun freeSpotifyPlayer(): PlayerKind {
+        // Web player first for a Free account; any miss leaves the YouTube Music path below as it was.
+        if (app.sonar.playback.webplayer.WebPlayerPolicy.useWebPlayer(
+                enabled = container.preferences.webPlayer.value,
+                spotifyAllowed = AudioSource.SPOTIFY in sourceOrder,
+                onlineAllowed = OfflineMode.reason.value != OfflineMode.Reason.MANUAL,
+                sessionPresent = app.sonar.playback.webplayer.WebPlayerEngine.hasSession(),
+                webPremium = app.sonar.playback.webplayer.WebPlayerEngine.premium.value,
+                failedAt = app.sonar.playback.webplayer.WebPlayerEngine.failedAt.value,
+                now = System.currentTimeMillis(),
+            )
+        ) return PlayerKind.SPOTIFY_PAGE
+        if (container.preferences.webPlayer.value && !app.sonar.playback.webplayer.WebPlayerEngine.hasSession()) {
+            app.sonar.playback.webplayer.WebPlayerEngine.note("web player: no Spotify web session, using YouTube Music audio")
+        }
         val source = chooseTrackSource(
             sourceOrder, freeAccount = true, youtubeFallback = container.preferences.youtubeFallback.value,
             onlinePlaybackAllowed = OfflineMode.reason.value != OfflineMode.Reason.MANUAL,
@@ -1211,7 +1242,13 @@ class PlaybackService : MediaLibraryService() {
         if (playerKind != PlayerKind.SPOTIFY) return
         scope.launch {
             kotlinx.coroutines.delay(600)
-            if (playerKind == PlayerKind.SPOTIFY) StreamQuality.librespot(NativeBridge.playingKbps)
+            if (playerKind == PlayerKind.SPOTIFY) {
+                StreamQuality.librespot(
+                    NativeBridge.playingKbps,
+                    downloadedHere(player.currentMediaItem?.mediaId),
+                    NativeBridge.playingCodec,
+                )
+            }
         }
     }
 
@@ -1234,7 +1271,9 @@ class PlaybackService : MediaLibraryService() {
         if (System.currentTimeMillis() - handedOverAt < HANDOVER_SETTLE_MS) return
         if (app.sonar.playback.OfflineMode.active.value) return
         val uri = item?.mediaId ?: return
-        if (!uri.startsWith("spotify:track:") && !uri.startsWith("spotify:episode:")) return
+        if (!uri.startsWith("spotify:track:") && !uri.startsWith("spotify:episode:") &&
+            !app.sonar.data.LocalLibrary.isSpotifyLocal(uri)
+        ) return
         // Soloist's player just built shows the account's song, which may be
         // librespot's own: handed back on it, a song tapped for Soloist went
         // to librespot with the old queue.
@@ -1266,6 +1305,16 @@ class PlaybackService : MediaLibraryService() {
         handOver(wanted, items, index, position, playing)
     }
 
+    /** The web player page failed: the queue goes on with the Free account's other audio (YouTube Music). */
+    private suspend fun leaveWebPage(page: androidx.media3.common.Player) {
+        if (player !== page || playerKind != PlayerKind.SPOTIFY_PAGE) return
+        val items = (0 until page.mediaItemCount).map(page::getMediaItemAt)
+        if (items.isEmpty()) return
+        val next = freeSpotifyPlayer()
+        if (next == PlayerKind.SPOTIFY_PAGE) return
+        handOver(next, items, page.currentMediaItemIndex, page.currentPosition, playing = true)
+    }
+
     /** The queue moved to the [wanted] player, playing on at [index]. */
     private fun handOver(
         wanted: PlayerKind,
@@ -1273,6 +1322,7 @@ class PlaybackService : MediaLibraryService() {
         index: Int,
         position: Long,
         playing: Boolean,
+        shuffle: Boolean = player.shuffleModeEnabled,
     ) {
         if (handingOver) return
         handingOver = true
@@ -1285,7 +1335,16 @@ class PlaybackService : MediaLibraryService() {
         scope.launch {
             try {
                 swapPlayer(wanted, restore = false, keepSounding = overlap)
-                player.setMediaItems(items, index, position)
+                val queue = items.toMutableList()
+                queue.getOrNull(index)?.let { item ->
+                    val metadata = item.mediaMetadata
+                    val extras = metadata.extras?.let { android.os.Bundle(it) } ?: android.os.Bundle()
+                    extras.putBoolean(EXTRA_QUEUE_SHUFFLE, shuffle)
+                    queue[index] = item.buildUpon()
+                        .setMediaMetadata(metadata.buildUpon().setExtras(extras).build())
+                        .build()
+                }
+                player.setMediaItems(queue, index, position)
                 player.prepare()
                 if (playing) player.play()
             } finally {
@@ -1305,9 +1364,19 @@ class PlaybackService : MediaLibraryService() {
             app.sonar.playback.soloist.SoloistAudio.sounding.first { it != heardBefore }
         }
         val parked = parkedSpotify ?: return
-        if (playerKind != PlayerKind.SOLOIST || !parked.playWhenReady) return
-        audioOutput.fadeOutThen(HANDOVER_FADE_MS) {
-            scope.launch { if (parkedSpotify === parked) runCatching { parked.playWhenReady = false } }
+        if (playerKind != PlayerKind.SOLOIST || !parked.playWhenReady) {
+            parked.parked = false
+            return
+        }
+        // Over the listener's crossfade: the song left behind dissolves into
+        // Soloist's as one song into the next.
+        val fade = app.sonar.data.CrossfadeStore(this).durationMs().toLong()
+            .takeIf { it > 0 } ?: HANDOVER_FADE_MS
+        audioOutput.fadeOutThen(fade) {
+            scope.launch {
+                if (parkedSpotify === parked) runCatching { parked.playWhenReady = false }
+                parked.parked = false
+            }
         }
     }
 
@@ -1315,9 +1384,15 @@ class PlaybackService : MediaLibraryService() {
      * A song chosen on Soloist's player that plays from a download: handed to
      * librespot before Soloist has streamed any of it. See SoloistPlayer.
      */
-    private fun playElsewhere(items: List<androidx.media3.common.MediaItem>, index: Int, position: Long, playing: Boolean) {
+    private fun playElsewhere(
+        items: List<MediaItem>,
+        index: Int,
+        position: Long,
+        playing: Boolean,
+        shuffle: Boolean,
+    ) {
         if (playerKind != PlayerKind.SOLOIST || items.isEmpty()) return
-        handOver(PlayerKind.SPOTIFY, items, index.coerceIn(items.indices), position, playing)
+        handOver(PlayerKind.SPOTIFY, items, index.coerceIn(items.indices), position, playing, shuffle)
     }
 
     @Volatile
@@ -1667,6 +1742,9 @@ class PlaybackService : MediaLibraryService() {
     private fun downloadedHere(uri: String?): Boolean {
         // A plain URI, or the car's browse id, whose last part is the song.
         val track = uri?.substringAfterLast('/')?.takeIf { it.startsWith("spotify:") } ?: return false
+        // A local file of a playlist: librespot plays it from the phone's
+        // copy, Soloist cannot play it at all.
+        if (app.sonar.data.LocalLibrary.isSpotifyLocal(track)) return true
         return runCatching { container.downloads.isDownloaded(track) }.getOrDefault(false)
     }
 
@@ -1791,6 +1869,19 @@ class PlaybackService : MediaLibraryService() {
             librespot = null
             playerKind = kind
             app.sonar.playback.websdk.WebSdkPlayer(this, playbackHost.looper)
+        }
+        // Free account: Spotify's web player page owns the audio; a failure moves the queue to YouTube Music.
+        PlayerKind.SPOTIFY_PAGE -> {
+            librespot = null
+            playerKind = kind
+            app.sonar.playback.webplayer.WebPagePlayer(this, playbackHost.looper).also { built ->
+                built.addListener(object : androidx.media3.common.Player.Listener {
+                    override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                        if (player !== built || handingOver) return
+                        scope.launch { leaveWebPage(built) }
+                    }
+                })
+            }
         }
         // A matched source can supply audio while the parked Spotify engine owns the queue.
         PlayerKind.SPOTIFY_FLAC_AUDIO, PlayerKind.SPOTIFY_YOUTUBE_AUDIO,
@@ -2016,6 +2107,7 @@ class PlaybackService : MediaLibraryService() {
         if (player.mediaItemCount > 0) runCatching { savePlayback() }
         if (kind != PlayerKind.VIDEO) routedAudioBeforeVideo = null
         saveJob?.cancel()
+        pendingSave?.cancel()
 
         // The engine goes only when another *service* takes over.
         //
@@ -2054,7 +2146,7 @@ class PlaybackService : MediaLibraryService() {
         // engine stays up.
         val frontOnly = (librespot != null || parkedSpotify != null) &&
             (kind == PlayerKind.LOCAL || kind == PlayerKind.VIDEO ||
-                kind == PlayerKind.SPOTIFY_WEB || kind == PlayerKind.SOLOIST ||
+                kind == PlayerKind.SPOTIFY_WEB || kind == PlayerKind.SOLOIST || kind == PlayerKind.SPOTIFY_PAGE ||
                 kind.isTrackFallback || kind == PlayerKind.SPOTIFY_VIA_YOUTUBE ||
                 kind == PlayerKind.SPOTIFY_UNAVAILABLE)
         if (frontOnly) {
@@ -2062,6 +2154,9 @@ class PlaybackService : MediaLibraryService() {
             // heard: see [handOver].
             if (!(keepSounding && librespot != null)) runCatching { player.playWhenReady = false }
             if (librespot != null) {
+                // Playing on under Soloist until it is heard: Soloist taking
+                // the audio focus is no reason to stop it there and then.
+                librespot?.parked = true
                 parkedSpotify = librespot
                 librespot = null
             } else {
@@ -2103,6 +2198,7 @@ class PlaybackService : MediaLibraryService() {
             releasing = false
             parkedSpotify = null
             parked.releaseNativePlayback()
+            parked.parked = false
             librespot = parked
             playerKind = kind
             player = parked
@@ -2119,6 +2215,7 @@ class PlaybackService : MediaLibraryService() {
         releasing = true
         parkedSpotify?.let { stale ->
             parkedSpotify = null
+            stale.parked = false
             runCatching { stale.release() }
             engineStarted = false
         }
@@ -2777,6 +2874,15 @@ class PlaybackService : MediaLibraryService() {
                 p: androidx.media3.common.Player,
                 events: androidx.media3.common.Player.Events,
             ) {
+                if (p === player && playerKind == PlayerKind.LOCAL &&
+                    events.containsAny(Player.EVENT_TRACKS_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED)
+                ) {
+                    StreamQuality.localFile(p.currentTracks.takeIf {
+                        p.currentMediaItem?.mediaId?.let(app.sonar.data.LocalLibrary::isLocal) == true &&
+                            p.playbackState != Player.STATE_IDLE
+                    })
+                }
                 if (events.containsAny(
                         androidx.media3.common.Player.EVENT_TIMELINE_CHANGED,
                         androidx.media3.common.Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -2785,7 +2891,7 @@ class PlaybackService : MediaLibraryService() {
                         androidx.media3.common.Player.EVENT_REPEAT_MODE_CHANGED,
                     )
                 ) {
-                    savePlayback()
+                    scheduleSavePlayback()
                     recordEpisode()
                 }
             }
@@ -2810,7 +2916,7 @@ class PlaybackService : MediaLibraryService() {
             while (true) {
                 delay(SAVE_INTERVAL_MS)
                 if (player.isPlaying) {
-                    savePlayback()
+                    scheduleSavePlayback()
                     recordEpisode()
                 }
             }
@@ -2933,13 +3039,6 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    /**
-     * Snapshots the queue.
-     *
-     * Read from [PlayQueue] rather than through the Media3 timeline because only
-     * the queue knows the pre-shuffle order and the permutation on top of it;
-     * the timeline exposes just the current sequence.
-     */
     /** What was playing at the last transition, for marking it heard; see observeForSaving. */
     private var episodePlaying: String? = null
 
@@ -2959,45 +3058,90 @@ class PlaybackService : MediaLibraryService() {
      */
     private var releasing = false
 
+    /**
+     * Saves shortly after the last change rather than on every one: a skip fires
+     * several events, and serialising the whole queue for each of them stalled
+     * the main thread. The snapshot is read here, on the player's thread; the
+     * encoding and the write happen off it.
+     */
+    private fun scheduleSavePlayback() {
+        if (releasing) return
+        val source = player
+        pendingSave?.cancel()
+        pendingSave = scope.launch {
+            delay(SAVE_DEBOUNCE_MS)
+            // Swapped since: the new player may not have its queue yet, and
+            // saving it empty would clear the one it is about to restore.
+            if (player !== source) return@launch
+            val snapshot = playbackSnapshot() ?: return@launch
+            val generation = saveGeneration.incrementAndGet()
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                runCatching { writeSnapshot(snapshot, generation) }
+                    .onFailure { android.util.Log.w(TAG, "queue not saved: $it") }
+            }
+        }
+    }
+
+    /**
+     * Saves before returning, for when what comes next reads the store or may be
+     * the end of the process.
+     */
     private fun savePlayback() {
-        if (releasing || player.currentMediaItem?.mediaId?.let { FlacSources.owns(it) } == true) return
-        if (player.currentMediaItem?.mediaId?.let(app.sonar.radio.RadioPlayback::owns) == true) return
-        // A backend with no PlayQueue behind it — the YouTube one — is saved off
-        // the Media3 timeline instead. That loses the pre-shuffle order, which
-        // only librespot's queue knows, so a shuffled queue comes back in the
-        // order it was actually playing rather than the order it was built in.
+        if (releasing) return
+        pendingSave?.cancel()
+        val snapshot = playbackSnapshot() ?: return
+        writeSnapshot(snapshot, saveGeneration.incrementAndGet())
+    }
+
+    private fun writeSnapshot(snapshot: SavedPlayback, generation: Long) {
+        synchronized(saveLock) {
+            // An empty queue clears the store; see PlaybackStore.save.
+            if (generation == saveGeneration.get()) playbackStore.save(snapshot)
+        }
+    }
+
+    /**
+     * Snapshots the queue; null when what is saved is to be left alone.
+     *
+     * Read from [PlayQueue] rather than through the Media3 timeline because only
+     * the queue knows the pre-shuffle order and the permutation on top of it;
+     * the timeline exposes just the current sequence.
+     */
+    private fun playbackSnapshot(): SavedPlayback? {
+        if (releasing || player.currentMediaItem?.mediaId?.let { FlacSources.owns(it) } == true) return null
+        if (player.currentMediaItem?.mediaId?.let(app.sonar.radio.RadioPlayback::owns) == true) return null
+        // Players without a PlayQueue are saved from their Media3 timeline.
         // Soloist and the web player keep their own queue in front of the
         // parked Spotify one, whose queue is what played before them: saving
         // that brought the app back on a song from before Soloist took over.
         // A video in front of Soloist: what was saved as it came on is Soloist's
         // queue, the one to go back to; the parked engine's would overwrite it
         // with the queue from before Soloist played.
-        if (playerKind == PlayerKind.VIDEO && (soloistWanted() || routedAudioBeforeVideo != null)) return
+        if (playerKind == PlayerKind.VIDEO && (soloistWanted() || routedAudioBeforeVideo != null)) return null
         val queue = queue.takeIf {
-            playerKind != PlayerKind.SOLOIST && playerKind != PlayerKind.SPOTIFY_WEB &&
-                playerKind != PlayerKind.SPOTIFY_VIA_YOUTUBE && playerKind != PlayerKind.SPOTIFY_UNAVAILABLE
+            playerKind != PlayerKind.LOCAL && playerKind != PlayerKind.YOUTUBE &&
+                playerKind != PlayerKind.SOLOIST && playerKind != PlayerKind.SPOTIFY_WEB &&
+                playerKind != PlayerKind.SPOTIFY_PAGE && playerKind != PlayerKind.SPOTIFY_VIA_YOUTUBE && playerKind != PlayerKind.SPOTIFY_UNAVAILABLE
         }
-            ?: return saveTimeline()
-        val owner = if (playerKind.isTrackFallback) parkedSpotify ?: return else player
-        if (queue.items.isEmpty()) {
-            playbackStore.clear()
-            return
-        }
+            ?: return timelineSnapshot()
+        val owner = if (playerKind.isTrackFallback) parkedSpotify ?: return null else player
+        if (queue.items.isEmpty()) return emptySnapshot()
 
-        playbackStore.save(
-            SavedPlayback(
-                tracks = queue.originalTracks.map(::toCatalogTrack),
-                shuffleOrder = queue.shuffleOrder,
-                smartShuffle = queue.smartShuffle,
-                index = queue.currentIndex,
-                positionMs = owner.currentPosition.coerceAtLeast(0),
-                repeatMode = owner.repeatMode,
-                contextUri = queue.contextUri,
-                contextOrdered = queue.contextIsOrdered,
-                contextLabel = queue.contextLabel,
-            ),
+        return SavedPlayback(
+            // Copied: it is encoded on another thread.
+            tracks = queue.originalTracks.map(::toCatalogTrack),
+            shuffleOrder = queue.shuffleOrder?.toList(),
+            smartShuffle = queue.smartShuffle,
+            index = queue.currentIndex,
+            positionMs = owner.currentPosition.coerceAtLeast(0),
+            repeatMode = owner.repeatMode,
+            contextUri = queue.contextUri,
+            contextOrdered = queue.contextIsOrdered,
+            contextLabel = queue.contextLabel,
         )
     }
+
+    private fun emptySnapshot() = SavedPlayback(tracks = emptyList(), index = 0, positionMs = 0)
 
     /**
      * The same snapshot, taken from the player's own timeline.
@@ -3006,13 +3150,10 @@ class PlaybackService : MediaLibraryService() {
      * track's URI, its metadata and the context it came from into each one — so
      * this is a read of what is loaded rather than a second bookkeeping of it.
      */
-    private fun saveTimeline() {
+    private fun timelineSnapshot(): SavedPlayback? {
         val count = player.mediaItemCount
-        if ((0 until count).any { app.sonar.radio.RadioPlayback.owns(player.getMediaItemAt(it).mediaId) }) return
-        if (count == 0) {
-            playbackStore.clear()
-            return
-        }
+        if ((0 until count).any { app.sonar.radio.RadioPlayback.owns(player.getMediaItemAt(it).mediaId) }) return null
+        if (count == 0) return emptySnapshot()
         val tracks = (0 until count).map { index ->
             val item = player.getMediaItemAt(index)
             val metadata = item.mediaMetadata
@@ -3029,20 +3170,25 @@ class PlaybackService : MediaLibraryService() {
                 artworkUrl = metadata.artworkUri?.toString(),
             )
         }
+        val shuffleOrder = when (val target = player) {
+            is PlayNextPlayer -> target.shuffleOrder()
+            is app.sonar.playback.websdk.WebSdkPlayer -> target.shuffleOrder()
+            is app.sonar.playback.webplayer.WebPagePlayer -> target.shuffleOrder()
+            else -> null
+        } ?: tracks.indices.toList().takeIf { player.shuffleModeEnabled }
+        val originalTracks = tracks.inOriginalQueueOrder(shuffleOrder)
         val currentTrack = tracks.getOrNull(player.currentMediaItemIndex)
-        if (currentTrack != null && currentTrack.name.isBlank()) return
+        if (currentTrack != null && currentTrack.name.isBlank()) return null
         val extras = player.currentMediaItem?.mediaMetadata?.extras
-        playbackStore.save(
-            SavedPlayback(
-                tracks = tracks,
-                shuffleOrder = null,
-                index = player.currentMediaItemIndex,
-                positionMs = player.currentPosition.coerceAtLeast(0),
-                repeatMode = player.repeatMode,
-                contextUri = extras?.getString(app.sonar.ui.EXTRA_CONTEXT_URI),
-                contextOrdered = extras?.getBoolean(app.sonar.ui.EXTRA_CONTEXT_ORDERED) == true,
-                contextLabel = extras?.getString(app.sonar.ui.EXTRA_CONTEXT_LABEL).orEmpty(),
-            ),
+        return SavedPlayback(
+            tracks = originalTracks,
+            shuffleOrder = shuffleOrder,
+            index = player.currentMediaItemIndex,
+            positionMs = player.currentPosition.coerceAtLeast(0),
+            repeatMode = player.repeatMode,
+            contextUri = extras?.getString(app.sonar.ui.EXTRA_CONTEXT_URI),
+            contextOrdered = extras?.getBoolean(app.sonar.ui.EXTRA_CONTEXT_ORDERED) == true,
+            contextLabel = extras?.getString(app.sonar.ui.EXTRA_CONTEXT_LABEL).orEmpty(),
         )
     }
 
@@ -3071,60 +3217,74 @@ class PlaybackService : MediaLibraryService() {
             if (saved.tracks.none { backend.owns(it.uri) }) return
         }
 
-        player.setMediaItems(
-            saved.tracks.map { track ->
-                androidx.media3.common.MediaItem.Builder()
-                    .setMediaId(track.uri)
-                    .setUri(track.uri)
-                    .setMediaMetadata(
-                        androidx.media3.common.MediaMetadata.Builder()
-                            .setTitle(track.name)
-                            .setArtist(track.artist)
-                            .setAlbumTitle(track.album.takeIf { it.isNotEmpty() })
-                            .setDurationMs(track.durationMs.takeIf { it > 0 })
-                            .setArtworkUri(track.artworkUrl?.let(android.net.Uri::parse))
-                            .setExtras(
-                                android.os.Bundle().apply {
-                                    track.artistUri?.let {
-                                        putString(app.sonar.ui.EXTRA_ARTIST_URI, it)
-                                    }
-                                    track.albumUri?.let {
-                                        putString(app.sonar.ui.EXTRA_ALBUM_URI, it)
-                                    }
-                                    if (track.explicit) {
-                                        putBoolean(app.sonar.ui.EXTRA_EXPLICIT, true)
-                                    }
-                                    val credited = track.artists.filter { it.uri != null }
-                                    if (credited.isNotEmpty()) {
-                                        putStringArrayList(
-                                            app.sonar.ui.EXTRA_ARTIST_NAMES,
-                                            ArrayList(credited.map { it.name }),
-                                        )
-                                        putStringArrayList(
-                                            app.sonar.ui.EXTRA_ARTIST_URIS,
-                                            ArrayList(credited.map { it.uri!! }),
-                                        )
-                                    }
-                                    saved.contextUri?.let {
-                                        putString(app.sonar.ui.EXTRA_CONTEXT_URI, it)
-                                    }
-                                    putBoolean(
-                                        app.sonar.ui.EXTRA_CONTEXT_ORDERED,
-                                        saved.contextOrdered,
+        val shuffleOrder = saved.shuffleOrder.validShuffleOrder(saved.tracks.size)
+        val start = saved.index.coerceIn(saved.tracks.indices)
+        val originalStart = shuffleOrder?.get(start) ?: start
+        val items = saved.tracks.mapIndexed { index, track ->
+            androidx.media3.common.MediaItem.Builder()
+                .setMediaId(track.uri)
+                .setUri(track.uri)
+                .setMediaMetadata(
+                    androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(track.name)
+                        .setArtist(track.artist)
+                        .setAlbumTitle(track.album.takeIf { it.isNotEmpty() })
+                        .setDurationMs(track.durationMs.takeIf { it > 0 })
+                        .setArtworkUri(track.artworkUrl?.let(android.net.Uri::parse))
+                        .setExtras(
+                            android.os.Bundle().apply {
+                                track.artistUri?.let {
+                                    putString(app.sonar.ui.EXTRA_ARTIST_URI, it)
+                                }
+                                track.albumUri?.let {
+                                    putString(app.sonar.ui.EXTRA_ALBUM_URI, it)
+                                }
+                                if (track.explicit) {
+                                    putBoolean(app.sonar.ui.EXTRA_EXPLICIT, true)
+                                }
+                                val credited = track.artists.filter { it.uri != null }
+                                if (credited.isNotEmpty()) {
+                                    putStringArrayList(
+                                        app.sonar.ui.EXTRA_ARTIST_NAMES,
+                                        ArrayList(credited.map { it.name }),
                                     )
-                                    putString(
-                                        app.sonar.ui.EXTRA_CONTEXT_LABEL,
-                                        saved.contextLabel,
+                                    putStringArrayList(
+                                        app.sonar.ui.EXTRA_ARTIST_URIS,
+                                        ArrayList(credited.map { it.uri!! }),
                                     )
-                                },
-                            )
-                            .build(),
-                    )
-                    .build()
-            },
-            saved.index.coerceIn(0, saved.tracks.lastIndex),
-            saved.positionMs,
-        )
+                                }
+                                saved.contextUri?.let {
+                                    putString(app.sonar.ui.EXTRA_CONTEXT_URI, it)
+                                }
+                                if (index == originalStart && playerKind == PlayerKind.SOLOIST && shuffleOrder != null) {
+                                    putBoolean(EXTRA_QUEUE_SHUFFLE, true)
+                                }
+                                putBoolean(
+                                    app.sonar.ui.EXTRA_CONTEXT_ORDERED,
+                                    saved.contextOrdered,
+                                )
+                                putString(
+                                    app.sonar.ui.EXTRA_CONTEXT_LABEL,
+                                    saved.contextLabel,
+                                )
+                            },
+                        )
+                        .build(),
+                )
+                .build()
+        }
+        val target = player
+        when {
+            shuffleOrder == null -> {
+                target.setMediaItems(items, start, saved.positionMs)
+            }
+            target is PlayNextPlayer -> target.restoreShuffledQueue(items, shuffleOrder, start, saved.positionMs)
+            target is app.sonar.playback.websdk.WebSdkPlayer ->
+                target.restoreShuffledQueue(items, shuffleOrder, start, saved.positionMs)
+            target is app.sonar.playback.webplayer.WebPagePlayer ->
+                target.restoreShuffledQueue(items, shuffleOrder, start, saved.positionMs)
+            else -> target.setMediaItems(shuffleOrder.map(items::get), start, saved.positionMs)
+        }
         player.repeatMode = saved.repeatMode
         player.prepare()
         android.util.Log.i(TAG, "restored ${saved.tracks.size} tracks at ${saved.index}")
@@ -3348,6 +3508,7 @@ class PlaybackService : MediaLibraryService() {
 
         /** How often the position is written back while playing. */
         private const val SAVE_INTERVAL_MS = 10_000L
+        private const val SAVE_DEBOUNCE_MS = 300L
 
         /** What the engine reports for an account it cannot stream to. */
         private const val PREMIUM_REQUIRED = "premium account required"

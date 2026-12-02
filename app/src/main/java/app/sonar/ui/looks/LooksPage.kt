@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
@@ -52,23 +55,57 @@ internal fun LooksPage(
     header: @Composable () -> Unit,
 ) {
     val looks by preferences.looks.collectAsStateWithLifecycle()
+    val astral = LooksOption.Astral in looks
     var draft by rememberSaveable { mutableStateOf<String?>(null) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPadding) {
         item { header() }
         item {
-            LooksSwitch(R.string.looks_cover_colors, LooksOption.CoverColors, looks, preferences)
+            val choices = listOf(
+                R.string.looks_sonar_style to false,
+                R.string.looks_astral_style to true,
+            )
+            Column(Modifier.selectableGroup()) {
+                for ((label, enabled) in choices) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(astral == enabled, role = Role.RadioButton) {
+                                preferences.setLooksOption(LooksOption.Astral, enabled)
+                            }
+                            .padding(horizontal = 18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = astral == enabled, onClick = null)
+                        Text(stringResource(label), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        }
+        item {
+            LooksSwitch(R.string.looks_cover_colors, LooksOption.CoverColors, looks, preferences, enabled = !astral)
             TextButton(
                 onClick = { draft = looks.accent },
+                enabled = !astral,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
             ) {
                 Text(
                     stringResource(R.string.looks_accent),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).alpha(if (astral) 0.38f else 1f),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                AccentSwatch(looksAccentArgb(looks.accent))
+                Box(Modifier.alpha(if (astral) 0.38f else 1f)) {
+                    AccentSwatch(looksAccentArgb(looks.accent))
+                }
+            }
+            if (astral) {
+                Text(
+                    stringResource(R.string.looks_astral_fixed_colors),
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             LooksSwitch(R.string.looks_spin_cover, LooksOption.SpinCover, looks, preferences)
             LooksSwitch(R.string.looks_shuffle, LooksOption.Shuffle, looks, preferences)
@@ -78,7 +115,7 @@ internal fun LooksPage(
         }
     }
 
-    draft?.let { value ->
+    draft?.takeUnless { astral }?.let { value ->
         val argb = looksAccentArgb(value)
         val valid = value.isBlank() || argb != null
         AlertDialog(
@@ -140,11 +177,15 @@ private fun LooksSwitch(
     option: LooksOption,
     looks: PreferencesStore.Looks,
     preferences: PreferencesStore,
+    enabled: Boolean = true,
 ) {
     val checked = option in looks
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(checked, role = Role.Switch) { preferences.setLooksOption(option, it) }
+            .alpha(if (enabled) 1f else 0.38f)
+            .toggleable(checked, enabled = enabled, role = Role.Switch) {
+                preferences.setLooksOption(option, it)
+            }
             .padding(horizontal = 18.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -74,8 +74,18 @@ class MainActivity : ComponentActivity() {
 
     private var pendingJam by mutableStateOf<String?>(null)
 
+    override fun onDestroy() {
+        app.sonar.playback.webplayer.WebPlayerEngine.detach(window.decorView as android.view.ViewGroup)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(R.style.Theme_Sonar)
         super.onCreate(savedInstanceState)
+        val showStartupIntro = prepareStartupIntro(savedInstanceState)
+        // The Free account's web player page lives in a 1 px invisible view of this window.
+        app.sonar.playback.webplayer.WebPlayerEngine.init(this)
+        app.sonar.playback.webplayer.WebPlayerEngine.attach(window.decorView as android.view.ViewGroup)
         // Transparent bars; SonarTheme sets the icon colour, because it is the
         // only place that knows whether the app is currently light or dark.
         enableEdgeToEdge(
@@ -112,25 +122,32 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            app.sonar.ui.theme.ChosenTheme {
-                SonarApp(
-                    player = controller,
-                    onPlay = ::play,
-                    onEnqueue = ::enqueue,
-                    onEnqueueAll = ::enqueueAll,
-                    openPlayer = openPlayer,
-                    link = link,
-                )
-                GlassActionSheet(
-                    visible = pendingJam != null,
-                    onDismiss = { pendingJam = null },
-                    title = stringResource(R.string.scanfix_join_jam),
-                ) {
-                    GlassActionSheetAction(label = stringResource(R.string.scanfix_join), onClick = {
-                        val token = pendingJam
-                        pendingJam = null
-                        token?.let(::joinJam)
-                    })
+            StartupIntro(showStartupIntro) {
+                app.sonar.ui.theme.ChosenTheme {
+                    SonarApp(
+                        player = controller,
+                        onPlay = { tracks, index, uri, asContext, label, position, explicit ->
+                            play(tracks, index, uri, asContext, label, position, explicit)
+                        },
+                        onPlayPlaylist = { tracks, uri, asContext, label, shuffle ->
+                            play(tracks, 0, uri, asContext, label, explicitTrackSelection = false, shuffle = shuffle)
+                        },
+                        onEnqueue = ::enqueue,
+                        onEnqueueAll = ::enqueueAll,
+                        openPlayer = openPlayer,
+                        link = link,
+                    )
+                    GlassActionSheet(
+                        visible = pendingJam != null,
+                        onDismiss = { pendingJam = null },
+                        title = stringResource(R.string.scanfix_join_jam),
+                    ) {
+                        GlassActionSheetAction(label = stringResource(R.string.scanfix_join), onClick = {
+                            val token = pendingJam
+                            pendingJam = null
+                            token?.let(::joinJam)
+                        })
+                    }
                 }
             }
         }
@@ -374,6 +391,7 @@ class MainActivity : ComponentActivity() {
          */
         positionMs: Long = 0L,
         explicitTrackSelection: Boolean,
+        shuffle: Boolean? = null,
     ) {
         val player = controller ?: return
 
@@ -441,7 +459,12 @@ class MainActivity : ComponentActivity() {
         // it; falling back to the top rather than to whatever now sits at the
         // old index, which would be a different song entirely.
         val wanted = tracks.getOrNull(index)?.uri
-        val start = playable.indexOfFirst { it.uri == wanted }.coerceAtLeast(0)
+        val start = if (shuffle == true) playable.indices.random()
+            else playable.indexOfFirst { it.uri == wanted }.coerceAtLeast(0)
+        val startPosition = if (shuffle == true) {
+            val first = playable[start]
+            if (first.isEpisode) (application as app.sonar.SonarApplication).episodeProgress.resumeFor(first) else 0L
+        } else positionMs
 
         // Another device playing the account: the song goes there, as in
         // Spotify's own apps, rather than starting here and taking the music
@@ -450,25 +473,29 @@ class MainActivity : ComponentActivity() {
             .firstOrNull { it.active && !it.isThisPhone }
         val streamable = playable.all { it.uri.startsWith("spotify:track:") || it.uri.startsWith("spotify:episode:") }
         if (remote != null && app.sonar.data.RemoteConnect.elsewhereActive.value && streamable) {
-            val from = (start - REMOTE_BEFORE).coerceAtLeast(0)
-            val window = playable.subList(from, minOf(playable.size, start + REMOTE_AFTER)).map { it.uri }
+            val beforeStart = (start - REMOTE_BEFORE).coerceAtLeast(0)
+            val from = if (shuffle == true) {
+                minOf(beforeStart, (playable.size - REMOTE_AFTER).coerceAtLeast(0))
+            } else beforeStart
+            val until = minOf(playable.size, (if (shuffle == true) from else start) + REMOTE_AFTER)
+            val window = playable.subList(from, until).map { it.uri }
             val source = contextUri?.takeIf { asContext && it.startsWith("spotify:") }
             lifecycleScope.launch {
                 val sent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     runCatching {
-                        app.sonar.playback.soloist.SoloistEngine.playListOn(remote.id, window, start - from, positionMs, source)
+                        app.sonar.playback.soloist.SoloistEngine.playListOn(remote.id, window, start - from, startPosition, source, shuffle == true)
                     }.getOrDefault(false)
                 }
                 if (sent) {
                     android.util.Log.i("SquareUi", "played on ${remote.name}: ${window.size} songs at ${start - from}")
                 } else {
                     android.util.Log.w("SquareUi", "${remote.name} would not play it; playing here")
-                    playHere(player, playable, start, positionMs, contextUri, asContext, contextOrdered, contextLabel, tappedLocal)
+                    playHere(player, playable, start, startPosition, contextUri, asContext, contextOrdered, contextLabel, tappedLocal, shuffle)
                 }
             }
             return
         }
-        playHere(player, playable, start, positionMs, contextUri, asContext, contextOrdered, contextLabel, tappedLocal)
+        playHere(player, playable, start, startPosition, contextUri, asContext, contextOrdered, contextLabel, tappedLocal, shuffle)
     }
 
     private fun playHere(
@@ -481,14 +508,18 @@ class MainActivity : ComponentActivity() {
         contextOrdered: Boolean,
         contextLabel: String,
         tappedLocal: Boolean,
+        shuffle: Boolean?,
     ) {
         player.setMediaItems(
             // The phone's files out of a Spotify playlist are not that
             // playlist to the engine, which would load the context from
             // Spotify and play its tracks instead.
-            playable.map {
+            playable.mapIndexed { index, track ->
                 val spotifyContext = tappedLocal && contextUri?.startsWith("spotify:") == true
-                toMediaItem(it, contextUri.takeUnless { spotifyContext }, contextOrdered && !spotifyContext, contextLabel)
+                toMediaItem(
+                    track, contextUri.takeUnless { spotifyContext }, contextOrdered && !spotifyContext, contextLabel,
+                    shuffle = shuffle.takeIf { index == start },
+                )
             },
             start,
             positionMs,
@@ -546,6 +577,7 @@ class MainActivity : ComponentActivity() {
         asContext: Boolean = false,
         contextLabel: String = "",
         playNext: Boolean = false,
+        shuffle: Boolean? = null,
     ): MediaItem =
         MediaItem.Builder()
             // The media id carries the track's URI; PlayQueue refuses anything else.
@@ -586,6 +618,7 @@ class MainActivity : ComponentActivity() {
                         android.os.Bundle().apply {
                             contextUri?.let { putString(EXTRA_CONTEXT_URI, it) }
                             putBoolean(EXTRA_CONTEXT_ORDERED, asContext)
+                            shuffle?.let { putBoolean(app.sonar.playback.EXTRA_QUEUE_SHUFFLE, it) }
                             if (contextLabel.isNotEmpty()) {
                                 putString(EXTRA_CONTEXT_LABEL, contextLabel)
                             }

@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.2.0
+
+### Features
+
+- Settings are organised into eight categories with collapsible groups, and search jumps to the matching setting.
+- Astral look (dark only), selectable under Looks.
+- Redrawn Sonar logo as clean vector shapes, with a short intro animation on cold start.
+- Long-press Shuffle in the Spotify player for Smart Shuffle. A tap toggles ordinary shuffle.
+- Optional Spotify web player for Free accounts.
+
+### Fixes
+
+- Add to Playlist reports success or failure for Spotify, YouTube Music and on-device playlists, and asks to reconnect when Spotify permission is missing.
+- Shuffle works from the playlist screen and from the player without restarting the current song.
+
+### Square 2.11.4
+
+- Playback controls respond promptly during loads and seeks, and lyrics follow the audible position. Downloads and Soloist transition with the configured crossfade. Local playlist tracks and additional AAC files play, and the quality button shows the format and bitrate for local playback when available.
+- Soloist reconnects after network recovery and carries the current track, upcoming queue and position when moving playback between phones running Sonar.
+- Local enhanced LRC lyrics support word-by-word timing.
+
 ## 1.1.0
 
 ### Features

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="smart_shuffle_context_unavailable">Smart Shuffle non è disponibile per questa riproduzione.</string>
+</resources>

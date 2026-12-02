@@ -106,7 +106,9 @@ fun AddToPlaylistSheet(
                     )
                 }
 
-                if (state.playlists.isEmpty()) {
+                if (state.loading) {
+                    CircularProgressIndicator(modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp).size(24.dp))
+                } else if (state.playlists.isEmpty() && state.error == null) {
                     Text(
                         stringResource(R.string.no_playlists_in_account),
                         style = MaterialTheme.typography.bodyMedium,
@@ -190,7 +192,9 @@ fun PlaylistPicker(
                     )
                 }
 
-                if (state.playlists.isEmpty()) {
+                if (state.loading) {
+                    CircularProgressIndicator(modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp).size(24.dp))
+                } else if (state.playlists.isEmpty() && state.error == null) {
                     Text(
                         stringResource(R.string.no_playlists_in_account),
                         style = MaterialTheme.typography.bodyMedium,

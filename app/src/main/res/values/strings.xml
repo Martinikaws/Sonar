@@ -750,6 +750,7 @@
     <string name="lyrics_folder_forget">Forget the folder</string>
     <string name="lyrics_folder_note">Sonar shows an .lrc file with the same name as the song beside it, like song.mp3 and song.lrc. From Android 13 it needs to be shown the folder your music is in. Lyrics written into the song’s tags are read without it.</string>
     <string name="stream_quality">Stream quality</string>
+    <string name="stream_downloaded">playing from your download</string>
     <string name="stream_quality_lossless">Lossless</string>
     <string name="stream_quality_very_high">Very high</string>
     <string name="stream_quality_high">High</string>
@@ -807,4 +808,5 @@
     <string name="settings_search_hint">Search settings</string>
     <string name="settings_search_empty">No settings match “%1$s”</string>
     <string name="settings_search_clear">Clear search</string>
+    <string name="load_playlists_failed">Could not load editable playlists.</string>
 </resources>

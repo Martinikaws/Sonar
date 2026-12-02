@@ -2,10 +2,23 @@ package app.sonar.playback
 
 import android.net.Uri
 import androidx.media3.common.MediaItem
+import app.sonar.data.validShuffleOrder
 import app.sonar.ui.EXTRA_CONTEXT_LABEL
 import app.sonar.ui.EXTRA_CONTEXT_ORDERED
 import app.sonar.ui.EXTRA_CONTEXT_URI
 import app.sonar.ui.EXTRA_PLAY_NEXT
+
+internal const val EXTRA_QUEUE_SHUFFLE = "app.sonar.QUEUE_SHUFFLE"
+
+internal fun <T> List<T>.inOriginalQueueOrder(shuffleOrder: List<Int>?): List<T> {
+    if (shuffleOrder == null) return this
+    val original = toMutableList()
+    shuffleOrder.forEachIndexed { index, originalIndex -> original[originalIndex] = this[index] }
+    return original
+}
+
+internal fun MediaItem.requestedQueueShuffle(): Boolean? =
+    mediaMetadata.extras?.takeIf { it.containsKey(EXTRA_QUEUE_SHUFFLE) }?.getBoolean(EXTRA_QUEUE_SHUFFLE)
 
 /**
  * The queue the engine plays through.
@@ -147,7 +160,7 @@ class PlayQueue {
      */
     fun applyShuffleOrder(order: List<Int>) {
         val original = _entries.toList()
-        if (order.size != original.size || order.toSet() != original.indices.toSet()) return
+        if (order.validShuffleOrder(original.size) == null) return
         edit {
             _entries.clear()
             _entries.addAll(order.map(original::get))

@@ -7,7 +7,7 @@
     <string name="scanfix_webview_version">Android WebView %1$s</string>
     <string name="scanfix_lucide">Lucide (ISC) / Feather (MIT)</string>
     <string name="scanfix_innertube">Metrolist InnerTube (GPL-3.0)</string>
-    <string name="scanfix_fonts">Inter and Instrument Serif (SIL OFL 1.1)</string>
+    <string name="scanfix_fonts">Inter, Instrument Serif and Manrope (SIL OFL 1.1)</string>
     <string name="scanfix_hue">Tint hue</string>
     <string name="scanfix_on">On</string>
     <string name="scanfix_off">Off</string>

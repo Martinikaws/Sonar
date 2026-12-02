@@ -29,6 +29,9 @@ data class SavedPlayback(
     val smartShuffle: Boolean = false,
 )
 
+internal fun List<Int>?.validShuffleOrder(size: Int): List<Int>? =
+    this?.takeIf { it.size == size && it.all { index -> index in 0 until size } && it.toSet().size == size }
+
 /**
  * Persists the playing queue so a restart resumes where the user left off.
  *

@@ -96,10 +96,13 @@ open class PlayNextPlayer(player: Player) : ForwardingPlayer(player) {
 
     override fun setMediaItems(mediaItems: MutableList<MediaItem>, startIndex: Int, startPositionMs: Long) {
         original = mediaItems.toList()
-        if (!shuffleModeEnabled || mediaItems.size < 2) {
-            return super.setMediaItems(mediaItems, startIndex, startPositionMs)
+        val shuffle = mediaItems.getOrNull(startIndex)?.requestedQueueShuffle() ?: shuffleModeEnabled
+        if (!shuffle || mediaItems.size < 2) {
+            super.setMediaItems(mediaItems, startIndex, startPositionMs)
+            if (shuffle) playListOrder()
+            super.setShuffleModeEnabled(shuffle)
+            return
         }
-        playListOrder()
         if (startIndex !in mediaItems.indices) {
             super.setMediaItems(mediaItems.shuffled().toMutableList(), startIndex, startPositionMs)
         } else {
@@ -108,6 +111,25 @@ open class PlayNextPlayer(player: Player) : ForwardingPlayer(player) {
             super.setMediaItems((listOf(first) + rest).toMutableList(), 0, startPositionMs)
         }
         playListOrder()
+        super.setShuffleModeEnabled(true)
+    }
+
+    internal fun shuffleOrder(): List<Int>? {
+        if (!shuffleModeEnabled) return null
+        val positions = keysOf(unshuffledOrder()).withIndex().associate { it.value to it.index }
+        return keysOf(items()).map(positions::getValue)
+    }
+
+    internal fun restoreShuffledQueue(
+        items: List<MediaItem>,
+        order: List<Int>,
+        index: Int,
+        positionMs: Long,
+    ) {
+        original = items
+        super.setMediaItems(order.map(items::get).toMutableList(), index, positionMs)
+        playListOrder()
+        super.setShuffleModeEnabled(true)
     }
 
     /** ExoPlayer's own shuffle order made the list's, so it plays what is shown. */

@@ -38,4 +38,9 @@ class HiddenContentTest {
         assertTrue(p.delete("p").lists.isEmpty())
         assertTrue(LocalPlaylists().create("p", " ").lists.isEmpty())
     }
+
+    @Test(expected = IllegalStateException::class)
+    fun addingToDeletedLocalPlaylistFails() {
+        LocalPlaylists().create("p", "Mix").delete("p").add("p", track("t1"))
+    }
 }

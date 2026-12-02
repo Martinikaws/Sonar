@@ -291,6 +291,7 @@ class MediaBrowseTree(
             else MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS).buildUpon()
             .add(SessionCommand(CMD_SHUFFLE, Bundle.EMPTY))
             .add(SessionCommand(MvSmartShuffle.COMMAND, Bundle.EMPTY))
+            .add(SessionCommand(MvSmartShuffle.TOGGLE, Bundle.EMPTY))
             .add(SessionCommand(CMD_REPEAT, Bundle.EMPTY))
             .add(SessionCommand(CMD_RADIO, Bundle.EMPTY))
             .apply { if (trusted) add(SessionCommand(CMD_LIKE, Bundle.EMPTY)) }
@@ -310,6 +311,28 @@ class MediaBrowseTree(
     ): ListenableFuture<SessionResult> {
         val player = session.player
         when (customCommand.customAction) {
+            MvSmartShuffle.TOGGLE -> {
+                return scope.future {
+                    val handled = try {
+                        when (player) {
+                            is LibrespotPlayer -> player.toggleSmartShuffle()
+                            is app.sonar.playback.soloist.SoloistPlayer -> player.toggleSmartShuffle()
+                            else -> false
+                        }
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        android.util.Log.w("SonarSmartShuffle", "cannot toggle Smart Shuffle", e)
+                        false
+                    }
+                    if (handled) SessionResult(SessionResult.RESULT_SUCCESS)
+                    else {
+                        android.widget.Toast.makeText(
+                            container, R.string.smart_shuffle_context_unavailable, android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                        SessionResult(SessionResult.RESULT_ERROR_NOT_SUPPORTED)
+                    }
+                }
+            }
             MvSmartShuffle.COMMAND -> {
                 return scope.future {
                     try {

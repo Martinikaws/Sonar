@@ -107,6 +107,7 @@ fun scrimColor(): Color {
 /** The colour every page's own colour is mixed towards. */
 @Composable
 fun pageGround(): Color = when {
+    LocalAstralLook.current -> astralPlayerGround()
     lightPage() -> PageCeiling
     LocalPureBlack.current -> Color.Black
     else -> PageFloor
@@ -114,6 +115,9 @@ fun pageGround(): Color = when {
 
 /** The listener's pure black for the dark pages; see PreferencesStore.pureBlack. */
 val LocalPureBlack = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+@Composable
+private fun astralPlayerGround() = if (LocalPureBlack.current) Color.Black else AstralNight
 
 /**
  * The page tone for a cover.
@@ -126,6 +130,9 @@ val LocalPureBlack = androidx.compose.runtime.staticCompositionLocalOf { false }
 @Composable
 fun pageColorFor(accent: Color?): Color {
     val ground = pageGround()
+    if (LocalAstralLook.current) {
+        return if (LocalInkOverride.current == null) ground else astralPlayerGround()
+    }
     // Less of the ground on the light side. Taken as far towards paper as it is
     // taken towards the floor, a colour arrives as a pastel with no record left
     // in it — and the whole point of these pages is that they are the colour of
@@ -152,6 +159,7 @@ fun pageColorFor(accent: Color?): Color {
  */
 @Composable
 fun pageColorForHex(hex: String?, lift: Boolean = true): Color {
+    if (LocalAstralLook.current) return if (lift) pageGround() else astralPlayerGround()
     // A surface that owns its colour mixes towards the floor whichever way the
     // phone is set. Reading the ground from the theme is what put a page the
     // catalogue files as #311a1a on screen at (125,108,109): the mix was right
@@ -371,6 +379,7 @@ private val cachedFeet = object : LinkedHashMap<String, Color>(16, 0.75f, true) 
  */
 @Composable
 fun footToneFor(foot: Color?, mix: Float = 0.34f, lift: Boolean = true): Color {
+    if (LocalAstralLook.current) return if (lift) pageGround() else astralPlayerGround()
     val ground = if (lift) pageGround() else PageFloor
     if (foot == null) return ground
     return if (lift && lightPage()) {

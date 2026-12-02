@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="market_installed">Installate</string>
+    <string name="market_discover">Esplora</string>
+    <string name="market_updates">Aggiornamenti</string>
+    <string name="market_sources">Fonti</string>
+    <string name="market_search">Cerca estensioni</string>
+    <string name="market_no_matches">Nessuna estensione corrisponde alla ricerca.</string>
+    <string name="market_back">Torna alle estensioni</string>
+    <string name="market_about">Informazioni</string>
+    <string name="market_details">Dettagli</string>
+    <string name="market_manage">Gestisci</string>
+    <string name="market_identifier">ID: %1$s</string>
+    <string name="market_source">Fonte: %1$s</string>
+    <string name="market_checksum">SHA-256: %1$s</string>
+    <string name="market_update_available">Aggiornamento disponibile</string>
+    <string name="market_update_version">Aggiorna dalla versione %1$s alla %2$s</string>
+    <string name="market_enabled">Attiva</string>
+    <string name="market_disabled">Disattivata</string>
+    <string name="market_discovery_sources">Catalogo integrato, GitHub, GitLab e Codeberg</string>
+    <string name="market_not_listed">Questa estensione non è più nel catalogo.</string>
+    <string name="market_open_installed">Gestisci estensione installata</string>
+</resources>

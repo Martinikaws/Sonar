@@ -205,22 +205,35 @@ fun LocalPlaylistsPage(
 fun AddToLocalPlaylistDialog(store: LocalPlaylistStore, track: CatalogTrack, onDismiss: () -> Unit) {
     val all by store.state.collectAsState()
     var creating by rememberSaveable { mutableStateOf(false) }
+    var addedTo by rememberSaveable { mutableStateOf<String?>(null) }
+    var failedPlaylist by rememberSaveable { mutableStateOf<String?>(null) }
+
+    fun add(name: String, write: () -> Unit) {
+        val result = runCatching(write)
+        addedTo = name.takeIf { result.isSuccess }
+        failedPlaylist = name.takeIf { result.isFailure }
+    }
+
     if (creating) {
         NameDialog(stringResource(R.string.hidden_local_new), "", { name ->
-            store.create(name)
-            // The new list is the last one; the state flow has already moved by the time this returns.
-            store.state.value.lists.lastOrNull()?.let { store.add(it.id, track) }
-        }, onDismiss)
+            add(name) { store.create(name, listOf(track)) }
+        }, { creating = false })
         return
     }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.hidden_add_local)) },
         text = {
-            LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                item("new") { LibraryChoiceRow(stringResource(R.string.hidden_local_new)) { creating = true } }
-                items(all.lists, key = { it.id }) { list ->
-                    LibraryChoiceRow(list.name) { store.add(list.id, track); onDismiss() }
+            Column {
+                addedTo?.let { Text(stringResource(R.string.added_to, it)) }
+                failedPlaylist?.let {
+                    Text(stringResource(R.string.add_failed, it), color = MaterialTheme.colorScheme.error)
+                }
+                LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                    item("new") { LibraryChoiceRow(stringResource(R.string.hidden_local_new)) { creating = true } }
+                    items(all.lists, key = { it.id }) { list ->
+                        LibraryChoiceRow(list.name) { add(list.name) { store.add(list.id, track) } }
+                    }
                 }
             }
         },

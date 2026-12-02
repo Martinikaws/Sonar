@@ -454,6 +454,7 @@ fun SonarApp(
         tracks: List<CatalogTrack>, index: Int, contextUri: String?, asContext: Boolean,
         contextLabel: String, positionMs: Long, explicitTrackSelection: Boolean,
     ) -> Unit,
+    onPlayPlaylist: (List<CatalogTrack>, String?, Boolean, String, Boolean) -> Unit,
     /** Appends one track to the end of the queue; see the swipe gesture on rows. */
     onEnqueue: (CatalogTrack) -> Unit,
     /** Appends multiple tracks to the end of the queue; used by Autoplay. */
@@ -1377,6 +1378,20 @@ fun SonarApp(
             app.sonar.ui.player.lockVideoOrientation(rotationContext, null)
         }
     }
+    val onSmartShuffle: () -> Unit = {
+        if (remote == null && backend == app.sonar.backend.BackendId.SPOTIFY &&
+            player is androidx.media3.session.MediaController
+        ) {
+            player.sendCustomCommand(
+                androidx.media3.session.SessionCommand(app.sonar.data.SmartShuffle.TOGGLE, android.os.Bundle.EMPTY),
+                android.os.Bundle.EMPTY,
+            )
+        } else {
+            android.widget.Toast.makeText(
+                rotationContext, R.string.smart_shuffle_context_unavailable, android.widget.Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
     if (landscape && (videoOn || spotifyVideoOn) && player != null) {
         SonarTheme(seed = glassAccent) {
             app.sonar.ui.player.FullScreenVideo(
@@ -1417,6 +1432,7 @@ fun SonarApp(
                     }
                 },
                 onToggleShuffle = { player.shuffleModeEnabled = !player.shuffleModeEnabled },
+                onSmartShuffle = onSmartShuffle,
                 onCycleRepeat = {
                     player.repeatMode = when (player.repeatMode) {
                         Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -2347,32 +2363,11 @@ fun SonarApp(
                                         )
                                     },
                                     onEnqueue = onEnqueue,
-                                    // In order, whatever was left on. Shuffle
-                                    // is a mode, and the one a playlist's
-                                    // shuffle button turned on stayed on for the
-                                    // album played after it: its first song,
-                                    // and the rest in any order (#71).
                                     onPlayInOrder = { tracks, asContext ->
-                                        player?.shuffleModeEnabled = false
-                                        onPlay(tracks, 0, page.uri, asContext, source, 0L, false)
+                                        onPlayPlaylist(tracks, page.uri, asContext, source, false)
                                     },
                                     onShuffle = { tracks ->
-                                        // Order does not matter: the player
-                                        // treats shuffle as a mode and stamps it
-                                        // onto whatever queue arrives next.
-                                        player?.shuffleModeEnabled = true
-                                        // Shuffled: the order on screen is not
-                                        // the one that will play, so this is a
-                                        // selection rather than the context.
-                                        onPlay(
-                                            tracks,
-                                            if (tracks.isEmpty()) 0 else tracks.indices.random(),
-                                            page.uri,
-                                            false,
-                                            source,
-                                            0L,
-                                            false,
-                                        )
+                                        onPlayPlaylist(tracks, page.uri, false, source, true)
                                     },
                                     onAddToPlaylist = { track ->
                                         viewModel.openAddToPlaylist(track.uri, track.name)
@@ -3082,7 +3077,8 @@ fun SonarApp(
                                             trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
                                         ),
                                     ),
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Default,
                                     color = if (activeTab == Routes.HOME) tabAccent else barInk,
                                 )
                             },
@@ -3115,7 +3111,8 @@ fun SonarApp(
                                             trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
                                         ),
                                     ),
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Default,
                                     color = if (activeTab == Routes.NEW) tabAccent else barInk,
                                 )
                             },
@@ -3148,7 +3145,8 @@ fun SonarApp(
                                             trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
                                         ),
                                     ),
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Default,
                                     color = if (activeTab == Routes.RADIO) tabAccent else barInk,
                                 )
                             },
@@ -3181,7 +3179,8 @@ fun SonarApp(
                                             trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
                                         ),
                                     ),
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Default,
                                     color = if (activeTab == Routes.LIBRARY) tabAccent else barInk,
                                 )
                             },
@@ -3227,7 +3226,8 @@ fun SonarApp(
                                             trim = androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
                                         ),
                                     ),
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Default,
                                     color = if (activeTab == Routes.SEARCH) tabAccent else barInk,
                                 )
                             },
@@ -3480,11 +3480,10 @@ fun SonarApp(
                                         val wanted = remote?.shuffle != true
                                         onRemote { id -> RemoteConnect.setShuffle(id, wanted) }
                                     } else {
-                                        if (backend == app.sonar.backend.BackendId.SPOTIFY && player is androidx.media3.session.MediaController) {
-                                            player.sendCustomCommand(androidx.media3.session.SessionCommand(app.sonar.data.SmartShuffle.COMMAND, android.os.Bundle.EMPTY), android.os.Bundle.EMPTY)
-                                        } else player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
+                                        player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled }
                                     }
                                 },
+                                onSmartShuffle = onSmartShuffle,
                                 onCycleRepeat = {
                                     if (remote != null) {
                                         val current = remote

@@ -62,6 +62,7 @@ fun FullScreenVideo(
     onPrevious: () -> Unit,
     onSeek: (Long) -> Unit,
     onToggleShuffle: () -> Unit,
+    onSmartShuffle: (() -> Unit)? = null,
     onCycleRepeat: () -> Unit,
     /**
      * Back to the song, staying on the side the phone is held. The only way
@@ -271,6 +272,7 @@ fun FullScreenVideo(
                 onNext = onNext,
                 onPrevious = onPrevious,
                 onToggleShuffle = onToggleShuffle,
+                onSmartShuffle = onSmartShuffle,
                 onCycleRepeat = onCycleRepeat,
             )
         }

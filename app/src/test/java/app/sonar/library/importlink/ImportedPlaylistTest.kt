@@ -8,6 +8,7 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class ImportedPlaylistTest {
@@ -51,7 +52,7 @@ class ImportedPlaylistTest {
         val initial = LocalPlaylists().create("selected", "One").create("other", "Two", listOf(track))
         assertEquals(initial, initial.create("empty", " \t "))
         assertEquals(initial, initial.rename("selected", "\n"))
-        assertEquals(initial, initial.add("missing", track))
+        assertThrows(IllegalStateException::class.java) { initial.add("missing", track) }
 
         val edited = initial.rename("selected", " 東京 🎵 ").add("selected", track)
         assertEquals("東京 🎵", edited.lists.first().name)

@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_category_account_summary">Accesso, account collegati e configurazione</string>
+    <string name="settings_category_appearance_summary">Tema, stili, Glass, barra di navigazione e caratteri</string>
+    <string name="settings_category_library">Libreria</string>
+    <string name="settings_category_library_summary">Contenuti nascosti e playlist sul dispositivo</string>
+    <string name="settings_category_extensions_summary">Estensioni installate e moduli facoltativi</string>
+    <string name="settings_category_app_summary">Lingua, impostazioni Android e link</string>
+    <string name="settings_group_expanded">Espanso</string>
+    <string name="settings_group_collapsed">Compresso</string>
+</resources>

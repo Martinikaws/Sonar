@@ -25,8 +25,10 @@ data class LocalPlaylists(val lists: List<LocalPlaylist> = emptyList()) {
     fun delete(id: String) = copy(lists = lists.filterNot { it.id == id })
 
     /** Adding a track already in the list is a no-op. */
-    fun add(id: String, track: CatalogTrack): LocalPlaylists =
-        edit(id) { if (it.tracks.any { t -> t.uri == track.uri }) it else it.copy(tracks = it.tracks + track) }
+    fun add(id: String, track: CatalogTrack): LocalPlaylists {
+        check(lists.any { it.id == id }) { "Local playlist no longer exists" }
+        return edit(id) { if (it.tracks.any { t -> t.uri == track.uri }) it else it.copy(tracks = it.tracks + track) }
+    }
 
     fun remove(id: String, trackUri: String): LocalPlaylists =
         edit(id) { it.copy(tracks = it.tracks.filterNot { t -> t.uri == trackUri }) }

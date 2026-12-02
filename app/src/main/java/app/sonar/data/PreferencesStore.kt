@@ -20,6 +20,7 @@ class PreferencesStore(context: Context) {
         .getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
 
     enum class LooksOption(val key: String, val default: Boolean = true) {
+        Astral("looks_astral", false),
         CoverColors("looks_cover_colors"),
         SpinCover("looks_spin_cover", false),
         Shuffle("looks_show_shuffle"),
@@ -447,6 +448,15 @@ class PreferencesStore(context: Context) {
     fun setYouTubeFallback(value: Boolean) {
         _youtubeFallback.value = value
         prefs.edit().putBoolean(KEY_YOUTUBE_FALLBACK, value).apply()
+    }
+
+    /** Free accounts play Spotify through Spotify's own web player first (YouTube Music audio after it). */
+    private val _webPlayer = MutableStateFlow(prefs.getBoolean("webPlayer", true))
+    val webPlayer: StateFlow<Boolean> = _webPlayer.asStateFlow()
+
+    fun setWebPlayer(value: Boolean) {
+        _webPlayer.value = value
+        prefs.edit().putBoolean("webPlayer", value).apply()
     }
 
     private val _spotifyFreeAccount = MutableStateFlow(prefs.getBoolean("spotifyFreeAccount", false))

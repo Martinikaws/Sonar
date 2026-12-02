@@ -99,8 +99,47 @@ class SettingsSearchTest {
     }
 
     @Test
-    fun everyPageOpensFromExactlyOneEntry() {
-        val opened = SETTINGS_INDEX.mapNotNull { (it.action as? SettingsAction.Open)?.page }
-        assertEquals(SettingsPage.entries.toList(), opened.sorted())
+    fun detailPagesHaveExactlyOneEntryAndReturnToItsCategory() {
+        val links = SETTINGS_INDEX.filter { it.action is SettingsAction.Open }
+        val opened = links.map { (it.action as SettingsAction.Open).page }
+        assertEquals(SettingsPage.entries - SETTINGS_CATEGORIES.toSet(), opened.sorted())
+        links.forEach { entry ->
+            assertEquals(entry.category, (entry.action as SettingsAction.Open).page.parentCategory())
+        }
+    }
+
+    @Test
+    fun everyEntryBelongsToOneLandingCategory() {
+        assertEquals(SETTINGS_CATEGORIES.toSet(), SETTINGS_INDEX.map { it.category }.toSet())
+        val categories = SETTINGS_INDEX.associate { it.id to it.category }
+        val expected = mapOf(
+            SettingsPage.Account to listOf(
+                "account", "youtube-account", "logout", "webapi", "tutorial", "astral-import", "pass",
+            ),
+            SettingsPage.Playback to listOf(
+                "web-sdk-recovery", "backend", "engine", "equalizer", "quality", "youtube-quality",
+                "effect-quality", "audio-sources", "flac-sources", "keep-playing", "power", "crossfade",
+                "normalisation", "autoplay", "spotify-dj", "connected-device-label", "player-haptics",
+                "lyrics-source", "lyrics-keep-awake", "lyrics-look", "lyrics-folder", "spicy-lyrics", "canvas",
+            ),
+            SettingsPage.Downloads to listOf("storage-chart", "downloads", "cleanup"),
+            SettingsPage.Appearance to listOf("theme", "glass", "looks", "bar", "font"),
+            SettingsPage.Library to listOf("hidden-content", "local-playlists"),
+            SettingsPage.AddOns to listOf("modules", "extensions"),
+            SettingsPage.App to listOf("language", "system", "links"),
+            SettingsPage.About to listOf("author", "update", "about", "help", "permissions"),
+        )
+        val expectedById = expected.flatMap { (page, ids) -> ids.map { it to page } }.toMap()
+        assertEquals(expectedById.keys, categories.keys)
+        assertEquals(expectedById, categories)
+    }
+
+    @Test
+    fun localizedCategorySearchFindsEntriesAcrossItsGroups() {
+        val found = matchSettings(SETTINGS_INDEX, "riproduz") {
+            if (it == R.string.page_playback) "Riproduzione" else ""
+        }
+        assertEquals(SETTINGS_INDEX.filter { it.category == SettingsPage.Playback }, found)
+        assertTrue(found.map { it.group }.distinct().size > 1)
     }
 }

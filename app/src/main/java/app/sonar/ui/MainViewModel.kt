@@ -74,6 +74,16 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.isActive
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun isPlaylistAddPermissionFailure(
+    code: Int?,
+    wwwAuthenticate: String?,
+    body: String?,
+    description: String?,
+): Boolean = code == 401 ||
+    wwwAuthenticate?.contains("insufficient_scope") == true ||
+    (code == 403 && (body?.contains("scope", ignoreCase = true) == true ||
+        description?.contains("scope", ignoreCase = true) == true))
+
 /**
  * Login gate and library browsing.
  *
@@ -1011,9 +1021,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * coin toss.
      */
     private fun named(id: String, name: String): String =
-        // The name already says Square (see ConnectName); said again only for
+        // The name already says Sonar (see ConnectName); said again only for
         // a name from before it did.
-        if (app.sonar.data.RemoteConnect.isThisPhone(id) && !name.endsWith("(Square)")) {
+        if (app.sonar.data.RemoteConnect.isThisPhone(id) && !name.endsWith("(Sonar)")) {
             string(R.string.device_this_app, name)
         } else {
             name
@@ -1238,21 +1248,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             takeBackPlayback().join()
             return
         }
-        // Taken here, from a device playing a list of Square's own (another
-        // phone's Soloist): a context only that phone knows, which Spotify's
-        // transfer cannot carry, and this phone's Soloist was handed an empty
-        // queue. Its songs are started here instead, from the one playing and
-        // where it is.
         // Read again now: the last reading's place was seconds behind the
         // music, and the song started here that far back.
         withContext(Dispatchers.IO) { runCatching { app.sonar.data.RemoteConnect.refresh() } }
         val playingThere = app.sonar.data.RemoteConnect.playback.value
         // Any device, any context: Spotify's transfer from another Soloist
-        // handed this one an empty queue for a radio as for Square's lists.
+        // handed this one an empty queue for a radio as for Sonar playlists.
         if (soloistId != null && deviceId == soloistId && playingThere != null && playingThere.deviceId != soloistId) {
             val uris = (listOf(playingThere.uri) + playingThere.next.map { it.uri })
                 .filter { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }
-                .distinct()
                 .take(MOVE_LIST_MAX)
             if (uris.isNotEmpty()) {
                 android.util.Log.i(TAG, "taking ${playingThere.deviceName}'s list here: ${uris.size} songs at ${playingThere.positionMs} ms")
@@ -1272,30 +1276,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // Taken here, from a device playing a list of Square's own (another
-        // phone's Soloist): a context only that phone knows, which Spotify's
-        // transfer cannot carry, and this phone's Soloist was handed an empty
-        // queue. Its songs are started here instead, from the one playing and
-        // where it is.
-        val remote = app.sonar.data.RemoteConnect.playback.value
-        if (soloistId != null && deviceId == soloistId && remote != null && remote.deviceId != soloistId &&
-            (remote.realContext == null || remote.contextUri.startsWith("spotify:internal:"))
+        // Sent from here to another phone's Sonar: the same, the other way.
+        // Spotify's transfer from this Soloist to that one handed it a queue of
+        // two or three songs, and the place in the song was lost with it. This
+        // phone's songs are started there, from the one playing and where it is.
+        val here = app.sonar.playback.soloist.SoloistEngine.state.value
+        val target = devices.firstOrNull { it.id == deviceId }
+        if (soloistId != null && deviceId != soloistId && here.active && here.uri != null &&
+            target != null && target.name.endsWith("(Sonar)")
         ) {
-            val uris = (listOf(remote.uri) + remote.next.map { it.uri })
+            val uris = (listOf(here.uri) + here.upcoming.map { it.song.uri })
                 .filter { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }
-                .distinct()
                 .take(MOVE_LIST_MAX)
+            val at = here.anchor?.let { if (here.playing) it.now() else it.positionMs } ?: positionMs
             if (uris.isNotEmpty()) {
-                android.util.Log.i(TAG, "taking ${remote.deviceName}'s list here: ${uris.size} songs at ${remote.positionMs} ms")
+                android.util.Log.i(TAG, "sending this phone's list to ${target.name}: ${uris.size} songs at $at ms")
                 val moved = withContext(Dispatchers.IO) {
-                    app.sonar.playback.soloist.SoloistEngine.playListOn(soloistId, uris, 0, remote.positionMs, null)
+                    val source = here.contextUri?.takeIf { !it.startsWith("spotify:internal:") }
+                    app.sonar.playback.soloist.SoloistEngine.playListOn(deviceId, uris, 0, at, source) ||
+                        (source != null && app.sonar.playback.soloist.SoloistEngine.playListOn(deviceId, uris, 0, at, null))
                 }
                 if (moved) {
                     delay(TRANSFER_SETTLE_MS)
                     refreshDevices()
                     return
                 }
-                android.util.Log.w(TAG, "list not taken here; trying the transfer")
+                android.util.Log.w(TAG, "list not sent there; trying the transfer")
             }
         }
 
@@ -1407,6 +1413,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val batch: List<String> = emptyList(),
         val trackTitle: String = "",
         val playlists: List<CatalogPlaylist> = emptyList(),
+        val loading: Boolean = false,
         /** URI of the playlist currently being written to. */
         val busy: String? = null,
         /** Name of the playlist the track just went into. */
@@ -1431,6 +1438,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val error: String? = null,
     )
 
+    private var playlistPickerRequest = 0L
     private val _addToPlaylist = MutableStateFlow(AddToPlaylistState())
     val addToPlaylist: StateFlow<AddToPlaylistState> = _addToPlaylist.asStateFlow()
 
@@ -1445,6 +1453,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         /** What the track is playing from, when it is; see [AddToPlaylistState.containing]. */
         contextUri: String? = null,
     ) {
+        val request = ++playlistPickerRequest
         // The other source writes through its own account, to the lists it
         // says can be written to; they are asked for as the sheet opens.
         val backend = container.activeBackend
@@ -1454,43 +1463,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 open = asSheet,
                 trackUri = trackUri,
                 trackTitle = trackTitle,
+                loading = writable,
                 error = if (writable) null else string(R.string.track_cannot_be_added),
             )
-            if (writable) viewModelScope.launch {
-                val lists = runCatching { backend.writablePlaylists() }
-                    .onFailure { android.util.Log.w(TAG, "writable playlists unavailable: ${describe(it)}") }
-                    .getOrDefault(emptyList())
-                if (_addToPlaylist.value.trackUri == trackUri) {
-                    _addToPlaylist.value = _addToPlaylist.value.copy(playlists = lists)
-                }
-            }
+            if (writable) loadWritablePlaylistTargets(backend)
             return
+        }
+        val targets = if (trackUri != null && isSpotifyPlaylistItem(trackUri) && container.spotifySignedIn) {
+            spotifyTargets(trackUri)
+        } else {
+            emptyList()
         }
         _addToPlaylist.value = AddToPlaylistState(
             open = asSheet,
             trackUri = trackUri,
             trackTitle = trackTitle,
-            playlists = spotifyTargets(),
+            playlists = targets,
+            loading = targets.any { it.uri.startsWith("spotify:playlist:") },
             liked = trackUri != null && container.likedStore.isLiked(trackUri),
             error = when {
-                trackUri == null || !(trackUri.startsWith("spotify:track:") ||
-                    LocalLibrary.isLocal(trackUri) || LocalLibrary.isSpotifyLocal(trackUri)) ->
+                trackUri == null || !isSpotifyPlaylistItem(trackUri) ->
                     string(R.string.track_cannot_be_added)
                 !container.spotifySignedIn ->
                     string(R.string.connect_app_in_settings)
                 else -> null
             },
         )
-            if (trackUri != null) viewModelScope.launch {
-            val own = _addToPlaylist.value.playlists.map { it.uri }.toSet()
-            val cached = runCatching { container.contextCache.playlistsWith(trackUri) }.getOrDefault(emptySet())
-            // The list it is playing from counts even when it has not been
-            // read into the cache, as long as it is one of the listener's.
-            val playing = contextUri?.takeIf { it.startsWith("spotify:playlist:") }
-            val open = _playlist.value.uri?.takeIf { uri -> _playlist.value.tracks.any { it.uri == trackUri } }
-            val containing = (cached + listOfNotNull(playing, open)).filterTo(mutableSetOf()) { it in own }
-            if (_addToPlaylist.value.trackUri == trackUri) {
-                _addToPlaylist.value = _addToPlaylist.value.copy(containing = containing)
+        val picker = _addToPlaylist.value
+        if (trackUri != null && picker.loading) viewModelScope.launch {
+            try {
+                val own = picker.playlists.map { it.uri }.toSet()
+                val cached = runCatching { container.contextCache.playlistsWith(trackUri) }.getOrDefault(emptySet())
+                val playing = contextUri?.takeIf { uri -> contextCache[uri]?.tracks?.any { it.uri == trackUri } == true }
+                val open = _playlist.value.uri?.takeIf { _playlist.value.tracks.any { it.uri == trackUri } }
+                val containing = (cached + listOfNotNull(playing, open)).filterTo(mutableSetOf()) {
+                    it in own && "$it|$trackUri" !in _takenOut.value
+                }
+                if (request == playlistPickerRequest) {
+                    _addToPlaylist.value = _addToPlaylist.value.copy(containing = containing)
+                }
+            } finally {
+                if (request == playlistPickerRequest) {
+                    _addToPlaylist.value = _addToPlaylist.value.copy(loading = false)
+                }
             }
         }
     }
@@ -1502,17 +1517,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * second tap undoing a first by surprise.
      */
     fun openAddAllToPlaylist(tracks: List<CatalogTrack>, title: String) {
+        playlistPickerRequest++
         val backend = container.activeBackend
         val uris = tracks.map { it.uri }.filter {
             if (backend.id == BackendId.SPOTIFY) it.startsWith("spotify:track:") || it.startsWith("spotify:episode:")
             else backend.owns(it)
         }.distinct()
+        val loadTargets = backend.id != BackendId.SPOTIFY && uris.isNotEmpty() && backend.canEditPlaylists
         _addToPlaylist.value = AddToPlaylistState(
             open = true,
             trackUri = uris.firstOrNull(),
             batch = uris,
             trackTitle = title,
-            playlists = if (backend.id == BackendId.SPOTIFY) {
+            loading = loadTargets,
+            playlists = if (backend.id == BackendId.SPOTIFY && uris.isNotEmpty() && container.spotifySignedIn) {
                 spotifyTargets()
             } else {
                 emptyList()
@@ -1526,49 +1544,108 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else -> null
             },
         )
-        if (backend.id != BackendId.SPOTIFY && uris.isNotEmpty()) viewModelScope.launch {
-            val lists = runCatching { backend.writablePlaylists() }.getOrDefault(emptyList())
-            if (_addToPlaylist.value.batch == uris) _addToPlaylist.value = _addToPlaylist.value.copy(playlists = lists)
+        if (loadTargets) loadWritablePlaylistTargets(backend)
+    }
+
+    private fun loadWritablePlaylistTargets(backend: app.sonar.backend.MusicBackend) {
+        val request = playlistPickerRequest
+        viewModelScope.launch {
+            val result = runCatching { backend.writablePlaylists() }
+            if (request != playlistPickerRequest) return@launch
+            val picker = _addToPlaylist.value.copy(loading = false)
+            _addToPlaylist.value = result.fold(
+                onSuccess = { picker.copy(playlists = it) },
+                onFailure = {
+                    if (it is CancellationException) throw it
+                    android.util.Log.w(TAG, "writable playlists unavailable: ${describe(it)}")
+                    picker.copy(error = string(R.string.load_playlists_failed))
+                },
+            )
         }
     }
 
-    /** [openAddAllToPlaylist]'s songs, into [playlist]. */
-    private fun addAllToPlaylist(playlist: CatalogPlaylist, uris: List<String>) {
-        _addToPlaylist.value = _addToPlaylist.value.copy(busy = playlist.uri, done = null, removed = null, error = null)
+    /** Appends the selected tracks from either picker. */
+    private fun appendToPlaylist(playlist: CatalogPlaylist, uris: List<String>) {
+        val backend = container.activeBackend
+        val request = playlistPickerRequest
+        val pending = _addToPlaylist.value.copy(busy = playlist.uri, done = null, removed = null, error = null)
+        _addToPlaylist.value = pending
+        val toLibrary = playlist.uri.endsWith(":collection")
+        val spotifyPlaylist = playlist.uri.startsWith("spotify:playlist:")
         viewModelScope.launch {
-            runCatching {
+            val result = runCatching {
                 when {
-                    // Liked Songs: the account's library, kept in one request.
-                    playlist.uri.endsWith(":collection") ->
+                    toLibrary ->
                         check(container.gateway.setInLibrary(uris, keep = true)) { "the gateway refused" }
-                    playlist.uri.startsWith("spotify:playlist:") -> {
-                        val id = playlist.uri.substringAfterLast(':')
-                        // A hundred a request is the most Spotify takes.
-                        uris.chunked(100).forEach { chunk ->
-                            writeToPlaylist(playlist.uri, chunk, add = true) {
-                                container.api.addToPlaylist(id, AddTracksRequestDto(chunk))
-                            }
-                        }
+                    spotifyPlaylist -> appendSpotifyItems(playlist.uri, uris)
+                    else -> {
+                        check(backend.owns(playlist.uri) && uris.all(backend::owns))
+                        uris.forEach { backend.addToPlaylist(playlist.uri, it) }
                     }
-                    else -> uris.forEach { container.activeBackend.addToPlaylist(playlist.uri, it) }
                 }
             }
-                .onSuccess {
-                    _addToPlaylist.value = _addToPlaylist.value.copy(busy = null, done = playlist.name)
-                    _inPlaylists.value = _inPlaylists.value + uris
-                    invalidateContext(playlist.uri)
-                    if (playlist.uri.endsWith(":collection")) uris.forEach(container.likedStore::add)
+            val failure = result.exceptionOrNull()
+            if (failure is CancellationException) throw failure
+            if (failure == null) {
+                _inPlaylists.value = _inPlaylists.value + uris
+                _takenOut.value = _takenOut.value - uris.map { "${playlist.uri}|$it" }.toSet()
+                if (toLibrary) uris.forEach(container.likedStore::add)
+            }
+            // A batch can change the destination before a later request fails.
+            runCatching { refreshAfterPlaylistAdd(playlist) }.onFailure {
+                if (it is CancellationException) throw it
+            }
+            if (request != playlistPickerRequest) return@launch
+            val shown = _addToPlaylist.value
+            if (failure == null) {
+                _addToPlaylist.value = shown.copy(
+                    busy = null,
+                    done = playlist.name,
+                    containing = if (spotifyPlaylist && pending.batch.isEmpty()) {
+                        shown.containing + playlist.uri
+                    } else {
+                        shown.containing
+                    },
+                )
+            } else {
+                android.util.Log.e(TAG, "add to playlist failed: ${chain(failure)}", failure)
+                val httpFailure = failure as? retrofit2.HttpException
+                val code = httpFailure?.code()
+                val response = httpFailure?.response()
+                val body = if (code == 403) {
+                    try {
+                        response?.errorBody()?.string()
+                    } catch (_: java.io.IOException) {
+                        null
+                    }
+                } else {
+                    null
                 }
-                .onFailure {
-                    android.util.Log.e(TAG, "adding a whole list failed: ${chain(it)}", it)
-                    val forbidden = webApiForbidden(it)
-                    if (forbidden) _webApi.value = _webApi.value.copy(expired = true)
-                    _addToPlaylist.value = _addToPlaylist.value.copy(
-                        busy = null,
-                        error = if (forbidden) string(R.string.permission_needed) else string(R.string.add_failed, playlist.name),
-                    )
-                }
+                val permissionNeeded = isPlaylistAddPermissionFailure(
+                    code, response?.headers()?.get("WWW-Authenticate"), body, describe(failure),
+                )
+                if (permissionNeeded) _webApi.value = _webApi.value.copy(expired = true)
+                _addToPlaylist.value = shown.copy(
+                    busy = null,
+                    error = if (permissionNeeded) string(R.string.permission_needed)
+                    else string(R.string.add_failed, playlist.name),
+                )
+            }
         }
+    }
+
+    private suspend fun appendSpotifyItems(playlistUri: String, uris: List<String>) {
+        val id = playlistUri.substringAfterLast(':')
+        uris.chunked(100).forEach { chunk ->
+            writeToPlaylist(playlistUri, chunk, add = true) {
+                container.api.addToPlaylist(id, AddTracksRequestDto(chunk))
+            }
+        }
+    }
+
+    private suspend fun refreshAfterPlaylistAdd(playlist: CatalogPlaylist) {
+        invalidateContext(playlist.uri).join()
+        if (_playlist.value.uri == playlist.uri) openPlaylist(playlist)
     }
 
     /**
@@ -1580,6 +1657,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * account then shows it, playable wherever there is a matching file.
      */
     private fun addLocalToPlaylist(playlist: CatalogPlaylist, trackUri: String) {
+        val request = playlistPickerRequest
         _addToPlaylist.value = _addToPlaylist.value.copy(busy = playlist.uri, done = null, removed = null, error = null)
         viewModelScope.launch {
             runCatching {
@@ -1598,12 +1676,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     app.sonar.nativecore.NativeBridge.addToPlaylist(playlist.uri, entry)
                 }
             }.onSuccess {
-                _addToPlaylist.value = _addToPlaylist.value.copy(busy = null, done = playlist.name)
+                if (request == playlistPickerRequest) {
+                    _addToPlaylist.value = _addToPlaylist.value.copy(busy = null, done = playlist.name)
+                }
                 _inPlaylists.value = _inPlaylists.value + trackUri
-                invalidateContext(playlist.uri)
-                if (_playlist.value.uri == playlist.uri) openPlaylist(playlist)
+                runCatching { refreshAfterPlaylistAdd(playlist) }.onFailure {
+                    if (it is CancellationException) throw it
+                }
             }.onFailure {
+                if (it is CancellationException) throw it
                 android.util.Log.e(TAG, "add local file to playlist failed: ${chain(it)}", it)
+                if (request != playlistPickerRequest) return@onFailure
                 _addToPlaylist.value = _addToPlaylist.value.copy(
                     busy = null,
                     error = string(R.string.add_failed, playlist.name),
@@ -1612,6 +1695,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun isSpotifyPlaylistItem(uri: String): Boolean =
+        uri.startsWith("spotify:track:") || uri.startsWith("spotify:episode:") ||
+            LocalLibrary.isLocal(uri) || LocalLibrary.isSpotifyLocal(uri)
+
     /**
      * The rows of the Spotify sheet: the account's playlists and Liked Songs.
      *
@@ -1619,9 +1706,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * phone's and not lists Spotify can be asked to write to; offered here, a
      * tap on either went to a backend with no way to add and failed every time.
      */
-    private fun spotifyTargets(): List<CatalogPlaylist> =
+    private fun spotifyTargets(trackUri: String? = null): List<CatalogPlaylist> =
         (_state.value as? UiState.Ready)?.playlists.orEmpty()
-            .filter { it.uri.startsWith("spotify:playlist:") || it.uri.endsWith(":collection") }
+            .filter {
+                it.uri.startsWith("spotify:playlist:") ||
+                    (it.uri.endsWith(":collection") && (trackUri == null || trackUri.startsWith("spotify:track:")))
+            }
 
     /**
      * Adds [uris] to a playlist, or takes them out, by the playlist service and
@@ -1630,8 +1720,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * The session's playlist service is how Spotify's own apps write, and it
      * works for anyone signed in. The Web API is the one with a rate limit, and
      * once Spotify has put the account in its penalty box it says wait for
-     * hours, so it is only the fallback. A list that is not the account's to
-     * change is refused by the service as such, and that is not retried.
+     * hours, so it is only the fallback. An add can still succeed with Web API
+     * credentials when the native session refuses the write.
      */
     private suspend fun writeToPlaylist(
         playlistUri: String,
@@ -1650,7 +1740,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.exceptionOrNull() ?: return
         val message = failed.message.orEmpty()
-        if (message.contains("playlist change refused") &&
+        if (failed is CancellationException) throw failed
+        if (!add && message.contains("playlist change refused") &&
             (message.contains("403") || message.contains("ermission"))
         ) throw failed
         // Part written already: the Web API is not asked to write it twice.
@@ -1663,18 +1754,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             throw e
         }
     }
-
-    /**
-     * Whether a failed playlist write was the Web API refusing the token.
-     *
-     * The playlist service answers 403 too, for a list that is not the
-     * account's to change, and that was read as a token missing a permission:
-     * the app put up "Session expired, sign in again" over a playlist that was
-     * simply someone else's, and the sheet said to reconnect the account.
-     */
-    private fun webApiForbidden(error: Throwable): Boolean =
-        describe(error).contains("403") &&
-            error.message?.contains("playlist change refused") != true
 
     fun closeAddToPlaylist() {
         _addToPlaylist.value = _addToPlaylist.value.copy(open = false)
@@ -1691,11 +1770,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun addToPlaylist(playlist: CatalogPlaylist) {
         val current = _addToPlaylist.value
         val trackUri = current.trackUri ?: return
-        if (current.busy != null) return
+        if (current.loading || current.busy != null || playlist !in current.playlists) return
         val id = playlist.uri.substringAfterLast(':')
 
         if (current.batch.isNotEmpty()) {
-            addAllToPlaylist(playlist, current.batch)
+            appendToPlaylist(playlist, current.batch)
             return
         }
 
@@ -1707,24 +1786,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         if (!playlist.uri.startsWith("spotify:")) {
-            _addToPlaylist.value =
-                current.copy(busy = playlist.uri, done = null, removed = null, error = null)
-            viewModelScope.launch {
-                runCatching { container.activeBackend.addToPlaylist(playlist.uri, trackUri) }
-                    .onSuccess {
-                        _addToPlaylist.value = _addToPlaylist.value.copy(busy = null, done = playlist.name)
-                        _inPlaylists.value = _inPlaylists.value + trackUri
-                        invalidateContext(playlist.uri)
-                        if (_playlist.value.uri == playlist.uri) openPlaylist(playlist)
-                    }
-                    .onFailure {
-                        android.util.Log.e(TAG, "add to playlist failed: ${chain(it)}", it)
-                        _addToPlaylist.value = _addToPlaylist.value.copy(
-                            busy = null,
-                            error = string(R.string.add_failed, playlist.name),
-                        )
-                    }
-            }
+            appendToPlaylist(playlist, listOf(trackUri))
             return
         }
 
@@ -1733,11 +1795,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // endpoint. Picking it is what puts the heart on the track, and picking
         // anything else is what puts the tick there.
         val toLibrary = playlist.uri.endsWith(":collection")
-        // Picking Liked Songs when the track is already there takes it out
-        // again: the heart is the one mark in this list that can be undone,
-        // and pressing it twice is how everything else undoes a like.
-        val unsaving = toLibrary && current.liked
-
         if (toLibrary) {
             _addToPlaylist.value = current.copy(
                 busy = playlist.uri,
@@ -1786,45 +1843,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
 
-        _addToPlaylist.value =
-            current.copy(busy = playlist.uri, done = null, removed = null, error = null)
-        viewModelScope.launch {
-            runCatching {
-                writeToPlaylist(playlist.uri, listOf(trackUri), add = true) {
-                    container.api.addToPlaylist(id, AddTracksRequestDto(listOf(trackUri)))
-                }
-            }
-                .onSuccess {
-                    _addToPlaylist.value = _addToPlaylist.value.copy(
-                        busy = null,
-                        done = playlist.name,
-                        removed = null,
-                        containing = _addToPlaylist.value.containing + playlist.uri,
-                    )
-                    _takenOut.value = _takenOut.value - "${playlist.uri}|$trackUri"
-                    // Known at once, rather than when that playlist is next
-                    // read: the tick is about the track, and the track is in a
-                    // playlist from this moment.
-                    _inPlaylists.value = _inPlaylists.value + trackUri
-                    // The detail screen holds a list resolved before this track
-                    // was in it; if that is the playlist just written to, read
-                    // it again.
-                    invalidateContext(playlist.uri)
-                    if (_playlist.value.uri == playlist.uri) openPlaylist(playlist)
-                }
-                .onFailure {
-                    android.util.Log.e(TAG, "add to playlist failed: ${chain(it)}", it)
-                    val forbidden = webApiForbidden(it)
-                    if (forbidden) _webApi.value = _webApi.value.copy(expired = true)
-                    _addToPlaylist.value = _addToPlaylist.value.copy(
-                        busy = null,
-                        error = when {
-                            forbidden -> string(R.string.permission_needed)
-                            else -> string(R.string.add_failed, playlist.name)
-                        },
-                    )
-                }
-        }
+        appendToPlaylist(playlist, listOf(trackUri))
     }
 
     private val _playlist = MutableStateFlow(PlaylistState())
@@ -5588,9 +5607,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         invalidateContext(uri)
         viewModelScope.launch {
             runCatching {
-                writeToPlaylist(uri, listOf(track.uri), add = true) {
-                    container.api.addToPlaylist(uri.substringAfterLast(':'), AddTracksRequestDto(listOf(track.uri)))
-                }
+                appendSpotifyItems(uri, listOf(track.uri))
             }
                 .onFailure {
                     android.util.Log.e(TAG, "add suggestion failed: ${chain(it)}", it)
@@ -5830,9 +5847,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Drops a context from both caches so the next open re-reads it. */
-    private fun invalidateContext(uri: String) {
+    private fun invalidateContext(uri: String): Job {
         contextCache.remove(uri)
-        viewModelScope.launch { container.contextCache.remove(uri) }
+        val removal = viewModelScope.launch { container.contextCache.remove(uri) }
         // A song just added to, or taken out of, a list that is kept: read
         // again now rather than on the next open, so the download follows the
         // change while the listener is still looking at it. Spotify's too:
@@ -5849,6 +5866,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        return removal
     }
 
     /**

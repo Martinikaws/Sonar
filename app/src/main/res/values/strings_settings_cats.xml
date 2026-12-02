@@ -1,0 +1,11 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_category_account_summary">Sign-in, connected accounts and setup</string>
+    <string name="settings_category_appearance_summary">Theme, Looks, Glass, navigation bar and fonts</string>
+    <string name="settings_category_library">Library</string>
+    <string name="settings_category_library_summary">Hidden content and on-device playlists</string>
+    <string name="settings_category_extensions_summary">Installed extensions and optional modules</string>
+    <string name="settings_category_app_summary">Language, Android settings and links</string>
+    <string name="settings_group_expanded">Expanded</string>
+    <string name="settings_group_collapsed">Collapsed</string>
+</resources>

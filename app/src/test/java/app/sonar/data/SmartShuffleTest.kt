@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SmartShuffleTest {
+    @Test fun longPressTogglesSmartShuffleFromEveryMode() {
+        for ((current, expected) in listOf(
+            SmartShuffle.Mode.OFF to SmartShuffle.Mode.SMART,
+            SmartShuffle.Mode.PLAIN to SmartShuffle.Mode.SMART,
+            SmartShuffle.Mode.SMART to SmartShuffle.Mode.OFF,
+        )) {
+            assertEquals(current.name, expected, SmartShuffle.longPressTarget(current))
+        }
+    }
+
     @Test fun excludesPlaylistSongsDuplicatesAndLocalFiles() {
         assertEquals(listOf("spotify:track:new"), SmartShuffle.candidates(
             listOf("spotify:track:old", "spotify:local:file", "spotify:track:new", "spotify:track:new"),

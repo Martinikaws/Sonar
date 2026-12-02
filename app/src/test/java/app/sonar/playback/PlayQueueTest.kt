@@ -117,8 +117,35 @@ class PlayQueueTest {
         val restored = PlayQueue()
         restored.replace(tracks, 0)
         restored.applyShuffleOrder(order)
+        restored.currentIndex = queue.currentIndex
         assertEquals(shuffled, restored.titles)
+        assertEquals(queue.playing, restored.playing)
         assertTrue(restored.isShuffled)
+        restored.setShuffled(false)
+        assertEquals(tracks, restored.items)
+        assertEquals(queue.playing, restored.playing)
+    }
+
+    @Test fun invalidSavedShuffleLeavesOriginalOrderAndCurrentTrackInPlace() {
+        val queue = queueOf(3, current = 1)
+        for (invalid in listOf(listOf(0, 0, 2), listOf(0, 1, 3), listOf(0, 1))) {
+            queue.applyShuffleOrder(invalid)
+            assertFalse(queue.isShuffled)
+            assertEquals(listOf("0", "1", "2"), queue.titles)
+            assertEquals("1", queue.playing)
+        }
+    }
+
+    @Test fun togglingShuffleTwiceKeepsTheSameDuplicateEntryPlaying() {
+        val queue = PlayQueue()
+        queue.replace(listOf(track("a"), track("b"), track("a"), track("c")), 2)
+        val selected = queue.idAt(queue.currentIndex)
+        queue.setShuffled(true)
+        assertEquals(selected, queue.idAt(queue.currentIndex))
+        assertEquals(listOf("a", "a", "b", "c"), queue.titles.sorted())
+        queue.setShuffled(false)
+        assertEquals(selected, queue.idAt(queue.currentIndex))
+        assertEquals(2, queue.currentIndex)
     }
 
     @Test fun notShuffledHasNoShuffleOrder() {

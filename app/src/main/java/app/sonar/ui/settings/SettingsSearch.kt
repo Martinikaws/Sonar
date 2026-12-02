@@ -11,26 +11,42 @@ import java.util.Locale
  * Adding a group is one line here plus its entries in [SETTINGS_INDEX]; the
  * screen draws whatever this list holds. Its mark is chosen in the screen.
  */
-internal enum class SettingsGroup(@StringRes val title: Int, @StringRes val summary: Int) {
-    ACCOUNT(R.string.account, R.string.page_account_summary),
-    SETUP(R.string.settings_group_setup, R.string.settings_group_setup_summary),
-    SOUND(R.string.settings_group_sound, R.string.settings_group_sound_summary),
-    SOURCES(R.string.settings_group_sources, R.string.settings_group_sources_summary),
-    LISTENING(R.string.settings_group_listening, R.string.settings_group_listening_summary),
-    LYRICS(R.string.settings_group_lyrics, R.string.settings_group_lyrics_summary),
-    COVERS(R.string.settings_group_covers, R.string.settings_group_covers_summary),
-    DOWNLOADS(R.string.downloads, R.string.settings_group_downloads_summary),
-    CLEANUP(R.string.storage_cleanup, R.string.settings_group_cleanup_summary),
-    LANGUAGE(R.string.language, R.string.settings_group_language_summary),
-    APPEARANCE(R.string.settings_group_appearance, R.string.settings_group_appearance_summary),
-    SYSTEM(R.string.page_app_system, R.string.settings_group_system_summary),
-    ABOUT(R.string.about, R.string.settings_group_about_summary),
-    HELP(R.string.help_feedback, R.string.settings_group_help_summary),
-    PERMISSIONS(R.string.permissions_asked, R.string.settings_group_permissions_summary),
+internal enum class SettingsGroup(
+    val category: SettingsPage,
+    @StringRes val title: Int,
+    @StringRes val summary: Int,
+) {
+    ACCOUNT(SettingsPage.Account, R.string.account, R.string.page_account_summary),
+    SETUP(SettingsPage.Account, R.string.settings_group_setup, R.string.settings_group_setup_summary),
+    SOUND(SettingsPage.Playback, R.string.settings_group_sound, R.string.settings_group_sound_summary),
+    SOURCES(SettingsPage.Playback, R.string.settings_group_sources, R.string.settings_group_sources_summary),
+    LISTENING(SettingsPage.Playback, R.string.settings_group_listening, R.string.settings_group_listening_summary),
+    LYRICS(SettingsPage.Playback, R.string.settings_group_lyrics, R.string.settings_group_lyrics_summary),
+    COVERS(SettingsPage.Playback, R.string.settings_group_covers, R.string.settings_group_covers_summary),
+    DOWNLOADS(SettingsPage.Downloads, R.string.downloads, R.string.settings_group_downloads_summary),
+    CLEANUP(SettingsPage.Downloads, R.string.storage_cleanup, R.string.settings_group_cleanup_summary),
+    LANGUAGE(SettingsPage.App, R.string.language, R.string.settings_group_language_summary),
+    APPEARANCE(SettingsPage.Appearance, R.string.settings_group_appearance, R.string.settings_group_appearance_summary),
+    LIBRARY(SettingsPage.Library, R.string.settings_category_library, R.string.settings_category_library_summary),
+    ADD_ONS(SettingsPage.AddOns, R.string.ext_title, R.string.settings_category_extensions_summary),
+    SYSTEM(SettingsPage.App, R.string.page_app_system, R.string.settings_group_system_summary),
+    ABOUT(SettingsPage.About, R.string.about, R.string.settings_group_about_summary),
+    HELP(SettingsPage.About, R.string.help_feedback, R.string.settings_group_help_summary),
+    PERMISSIONS(SettingsPage.About, R.string.permissions_asked, R.string.settings_group_permissions_summary),
 }
 
-/** The screens that open over the list: each needs more room than a row. */
-internal enum class SettingsPage(@StringRes val title: Int) {
+internal enum class SettingsPage(
+    @StringRes val title: Int,
+    @StringRes val summary: Int? = null,
+) {
+    Account(R.string.account, R.string.settings_category_account_summary),
+    Playback(R.string.page_playback, R.string.page_playback_summary),
+    Downloads(R.string.page_downloads, R.string.page_downloads_summary),
+    Appearance(R.string.settings_group_appearance, R.string.settings_category_appearance_summary),
+    Library(R.string.settings_category_library, R.string.settings_category_library_summary),
+    AddOns(R.string.ext_title, R.string.settings_category_extensions_summary),
+    App(R.string.page_app, R.string.settings_category_app_summary),
+    About(R.string.about, R.string.page_about_summary),
     Equalizer(R.string.equalizer),
     Glass(R.string.glass),
     Looks(R.string.looks_title),
@@ -40,6 +56,12 @@ internal enum class SettingsPage(@StringRes val title: Int) {
     LocalPlaylists(R.string.hidden_local_title),
     Extensions(R.string.ext_title),
 }
+
+internal val SETTINGS_CATEGORIES = SettingsPage.entries.filter { it.summary != null }
+
+/** Finds the category that contains the entry point for a detail page. */
+internal fun SettingsPage.parentCategory(): SettingsPage? =
+    SETTINGS_INDEX.firstOrNull { (it.action as? SettingsAction.Open)?.page == this }?.category
 
 /** What choosing an entry does: it is drawn in the list, or it opens a page. */
 internal sealed interface SettingsAction {
@@ -61,7 +83,9 @@ internal data class SettingsEntry(
     val keywords: List<Int>,
     val group: SettingsGroup,
     val action: SettingsAction = SettingsAction.Inline,
-)
+) {
+    val category: SettingsPage get() = group.category
+}
 
 /** Every block of the settings screen, in drawing order within its group. */
 internal val SETTINGS_INDEX: List<SettingsEntry> = listOf(
@@ -109,6 +133,7 @@ internal val SETTINGS_INDEX: List<SettingsEntry> = listOf(
         listOf(
             R.string.audio_source_spotify, R.string.audio_source_flac, R.string.audio_source_youtube,
             R.string.youtube_audio_fallback, R.string.youtube_audio_fallback_summary,
+            R.string.web_player_switch, R.string.web_player_switch_summary, R.string.web_player_sign_in,
         ),
         SettingsGroup.SOURCES,
     ),
@@ -164,12 +189,12 @@ internal val SETTINGS_INDEX: List<SettingsEntry> = listOf(
 
     SettingsEntry(
         "hidden-content", R.string.hidden_settings_title, R.string.hidden_settings_summary,
-        listOf(R.string.hidden_songs, R.string.hidden_artists), SettingsGroup.LISTENING,
+        listOf(R.string.hidden_songs, R.string.hidden_artists), SettingsGroup.LIBRARY,
         SettingsAction.Open(SettingsPage.Hidden),
     ),
     SettingsEntry(
         "local-playlists", R.string.hidden_local_title, R.string.hidden_local_summary,
-        listOf(R.string.hidden_local_new), SettingsGroup.LISTENING,
+        listOf(R.string.hidden_local_new), SettingsGroup.LIBRARY,
         SettingsAction.Open(SettingsPage.LocalPlaylists),
     ),
 
@@ -191,8 +216,8 @@ internal val SETTINGS_INDEX: List<SettingsEntry> = listOf(
         "system", R.string.page_app_system, null,
         listOf(R.string.app_system_settings, R.string.app_battery_settings), SettingsGroup.SYSTEM,
     ),
-    SettingsEntry("modules", R.string.modules_title, R.string.modules_summary, listOf(R.string.modules_show_tab, R.string.modules_artwork, R.string.modules_spectrum, R.string.modules_waveform, R.string.modules_ncs), SettingsGroup.SYSTEM, SettingsAction.Inline),
-    SettingsEntry("extensions", R.string.ext_title, null, listOf(R.string.ext_install, R.string.modules_install_url), SettingsGroup.SYSTEM, SettingsAction.Open(SettingsPage.Extensions)),
+    SettingsEntry("modules", R.string.modules_title, R.string.modules_summary, listOf(R.string.modules_show_tab, R.string.modules_artwork, R.string.modules_spectrum, R.string.modules_waveform, R.string.modules_ncs), SettingsGroup.ADD_ONS, SettingsAction.Inline),
+    SettingsEntry("extensions", R.string.ext_title, null, listOf(R.string.ext_install, R.string.modules_install_url), SettingsGroup.ADD_ONS, SettingsAction.Open(SettingsPage.Extensions)),
     SettingsEntry("links", R.string.spotify_links, null, listOf(R.string.open_by_default), SettingsGroup.SYSTEM),
 
     SettingsEntry("author", R.string.fix2_upstream_credit, null, emptyList(), SettingsGroup.ABOUT),
@@ -252,8 +277,11 @@ internal fun matchSettings(
     val matchingGroups = entries.map { it.group }.distinct().filter {
         words.prefixMatch(searchWords(text(it.title)))
     }
+    val matchingCategories = SETTINGS_CATEGORIES.filter {
+        words.prefixMatch(searchWords(text(it.title)))
+    }
     return entries.filter { entry ->
-        entry.group in matchingGroups || words.prefixMatch(buildList {
+        entry.category in matchingCategories || entry.group in matchingGroups || words.prefixMatch(buildList {
             add(entry.titleRes)
             entry.subtitleRes?.let(::add)
             addAll(entry.keywords)

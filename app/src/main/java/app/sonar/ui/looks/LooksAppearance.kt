@@ -34,11 +34,6 @@ internal fun currentLooks(): PreferencesStore.Looks {
 
 private val defaultLooks = PreferencesStore.Looks(LooksOption.entries.filter { it.default }.toSet())
 
-@Composable
-internal fun looksThemeSeed(cover: Color?): Color? {
-    return resolveLooksSeed(currentLooks(), cover)
-}
-
 internal fun resolveLooksSeed(looks: PreferencesStore.Looks, cover: Color?): Color? =
     if (LooksOption.CoverColors in looks) cover
     else looksAccentArgb(looks.accent)?.let { Color(it) }

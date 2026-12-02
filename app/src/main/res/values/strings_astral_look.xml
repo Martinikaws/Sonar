@@ -1,0 +1,5 @@
+<resources>
+    <string name="looks_sonar_style">Sonar (default)</string>
+    <string name="looks_astral_style">Astral</string>
+    <string name="looks_astral_fixed_colors">Astral uses its own palette.</string>
+</resources>

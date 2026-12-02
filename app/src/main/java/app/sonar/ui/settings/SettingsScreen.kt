@@ -59,6 +59,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.semantics.stateDescription
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -211,9 +213,17 @@ fun SettingsScreen(
      */
     var open by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
 
-    // The back gesture closes the page first and leaves the settings second,
-    // which is the order the screen is read in.
-    BackHandler(enabled = open != null) { open = null }
+    var highlightedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingScrollId by rememberSaveable { mutableStateOf<String?>(null) }
+    val categoryState = rememberSaveableStateHolder()
+    fun backFrom(page: SettingsPage) {
+        open = page.parentCategory()
+        if (open == null) {
+            highlightedId = null
+            pendingScrollId = null
+        }
+    }
+    BackHandler(enabled = open != null) { open?.let(::backFrom) }
 
     // Held above the pages, so coming back from one finds the same search and
     // the same place in the list.
@@ -300,7 +310,8 @@ fun SettingsScreen(
 
     // The page's own heading, wherever the page puts it: in the scrolling list
     // for most of them, above a pinned preview for the glass.
-    val heading: @Composable (SettingsPage?) -> Unit = { shown ->
+    @Composable
+    fun heading(shown: SettingsPage?, backEnabled: Boolean = true) {
         Row(
             Modifier
                 .fillMaxWidth()
@@ -308,8 +319,9 @@ fun SettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LiquidButton(
-                onClick = { if (shown != null) goTo(null) else onBack() },
+                onClick = { if (shown != null) backFrom(shown) else onBack() },
                 backdrop = backdrop,
+                enabled = backEnabled,
             ) {
                 Icon(Lucide.ArrowLeft, contentDescription = stringResource(R.string.back))
             }
@@ -855,7 +867,7 @@ fun SettingsScreen(
 
         // The settings that are Android's rather than the app's.
         "modules" -> Section(null) {
-            PageRow(stringResource(R.string.modules_title), stringResource(R.string.modules_summary), onModules)
+            PageRow(stringResource(R.string.modules_title), stringResource(R.string.modules_summary), onClick = onModules)
             DownloadSwitch(
                 label = stringResource(R.string.modules_show_tab),
                 checked = sonarApp.preferences.modulesTab.collectAsStateWithLifecycle().value,
@@ -1066,7 +1078,7 @@ fun SettingsScreen(
     AnimatedContent(
         targetState = open,
         transitionSpec = {
-            val forward = initialState == null
+            val forward = initialState == null || targetState?.parentCategory() == initialState
             val width = { w: Int -> if (forward) w / 4 else -w / 4 }
             val back = { w: Int -> if (forward) -w / 4 else w / 4 }
             (
@@ -1080,7 +1092,7 @@ fun SettingsScreen(
         label = "settingsPage",
     ) { shown ->
     when (shown) {
-        SettingsPage.Extensions -> app.sonar.extensions.ExtensionsPage(listPadding) { heading(shown) }
+        SettingsPage.Extensions -> app.sonar.extensions.ExtensionsPage(listPadding) { heading(shown, it) }
         SettingsPage.Looks -> app.sonar.ui.looks.LooksPage(sonarApp.preferences, listPadding) { heading(shown) }
         SettingsPage.Equalizer -> EqualizerPage(
             contentPadding = contentPadding,
@@ -1162,12 +1174,93 @@ fun SettingsScreen(
                 }
             }
 
-            SettingsGroup.entries.forEach { group ->
-                val entries = found.filter { it.group == group }
-                if (entries.isEmpty()) return@forEach
-                groupHeading(group)
-                entries.forEach { entry -> groupItem(entry.id, group) { block(entry.id) } }
-                groupEnd(group)
+            if (query.isBlank()) {
+                SETTINGS_CATEGORIES.forEach { category ->
+                    item(category.name) {
+                        Section(null) {
+                            PageRow(
+                                stringResource(category.title),
+                                stringResource(requireNotNull(category.summary)),
+                                icon = categoryIcon(category),
+                            ) { goTo(category) }
+                        }
+                    }
+                }
+            } else {
+                found.forEach { entry ->
+                    item(entry.id) {
+                        Section(null) {
+                            PageRow(
+                                stringResource(entry.titleRes),
+                                listOf(entry.category.title, entry.group.title).distinct()
+                                    .map { stringResource(it) }.joinToString(" · "),
+                            ) {
+                                keyboard?.hide()
+                                highlightedId = entry.id
+                                pendingScrollId = entry.id
+                                goTo(entry.category)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        else -> {
+            val category = requireNotNull(shown)
+            categoryState.SaveableStateProvider(category.name) {
+                val categoryList = rememberLazyListState()
+                val groups = entries.filter { it.category == category }.groupBy { it.group }
+                // A single-group category opens its only group; later collapses are saved as usual.
+                var expandedGroups by rememberSaveable {
+                    mutableStateOf(arrayListOf<String>().apply { if (groups.size == 1) add(groups.keys.first().name) })
+                }
+                val target = entries.firstOrNull { it.id == highlightedId && it.category == category }
+                fun isExpanded(group: SettingsGroup) =
+                    group.name in expandedGroups || target?.group == group
+
+                val visibleKeys = buildList {
+                    add("top")
+                    groups.forEach { (group, sections) ->
+                        add("group-${group.name}")
+                        if (isExpanded(group)) {
+                            sections.forEach { add(it.id) }
+                            add("group-end-${group.name}")
+                        }
+                    }
+                }
+                LaunchedEffect(pendingScrollId, visibleKeys) {
+                    val id = pendingScrollId
+                    if (open == category && id != null) {
+                        val index = visibleKeys.indexOf(id)
+                        if (index >= 0 && target != null) {
+                            if (target.group.name !in expandedGroups) {
+                                expandedGroups = ArrayList(expandedGroups + target.group.name)
+                            }
+                            categoryList.scrollToItem(index)
+                        }
+                        pendingScrollId = null
+                    }
+                }
+
+                LazyColumn(Modifier.fillMaxSize(), state = categoryList, contentPadding = listPadding) {
+                    item("top") { heading(category) }
+                    groups.forEach { (group, sections) ->
+                        val expanded = isExpanded(group)
+                        groupHeading(group, expanded) {
+                            if (expanded && target?.group == group) highlightedId = null
+                            expandedGroups = ArrayList(
+                                if (expanded) expandedGroups - group.name else expandedGroups + group.name,
+                            )
+                        }
+                        if (expanded) {
+                            sections.forEach { entry ->
+                                groupItem(entry.id, group, highlighted = entry.id == target?.id) { block(entry.id) }
+                            }
+                            groupEnd(group)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1269,14 +1362,16 @@ private fun StorageChart() {
 
 /** A row that opens a page. */
 @Composable
-private fun PageRow(title: String, summary: String, onClick: () -> Unit) {
+private fun PageRow(title: String, summary: String, icon: ImageVector? = null, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (icon != null) GroupMark(icon)
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text(
@@ -1454,6 +1549,48 @@ private fun AudioSourcesSection() {
                 )
             }
             Switch(checked = youtubeFallback, onCheckedChange = null)
+        }
+        RowDivider()
+        val webPlayer by sonarApp.preferences.webPlayer.collectAsStateWithLifecycle()
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .toggleable(
+                    value = webPlayer,
+                    role = Role.Switch,
+                    onValueChange = sonarApp.preferences::setWebPlayer,
+                )
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.web_player_switch), style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    stringResource(R.string.web_player_switch_summary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = InkDim,
+                )
+            }
+            Switch(checked = webPlayer, onCheckedChange = null)
+        }
+        if (webPlayer) {
+            RowDivider()
+            ActionRow(stringResource(R.string.web_player_sign_in), destructive = false) {
+                context.startActivity(
+                    android.content.Intent(context, app.sonar.playback.webplayer.WebPlayerLoginActivity::class.java),
+                )
+            }
+            Text(
+                stringResource(
+                    if (app.sonar.playback.webplayer.WebPlayerEngine.hasSession()) R.string.web_player_session_ready
+                    else R.string.web_player_session_missing,
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = InkDim,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 12.dp),
+            )
         }
         priority.order.forEachIndexed { index, source ->
             RowDivider()
@@ -2406,6 +2543,18 @@ internal fun Section(title: String?, content: @Composable () -> Unit) {
     }
 }
 
+private fun categoryIcon(page: SettingsPage): ImageVector = when (page) {
+    SettingsPage.Account -> Lucide.CircleUser
+    SettingsPage.Playback -> Lucide.AudioWaveform
+    SettingsPage.Downloads -> Lucide.Download
+    SettingsPage.Appearance -> Lucide.Palette
+    SettingsPage.Library -> Lucide.ListMusic
+    SettingsPage.AddOns -> Lucide.Layers
+    SettingsPage.App -> Lucide.Settings
+    SettingsPage.About -> Lucide.Info
+    else -> error("Expected a settings category: $page")
+}
+
 /** A group's mark; the groups themselves are SettingsGroup. */
 private fun groupIcon(group: SettingsGroup): ImageVector = when (group) {
     SettingsGroup.ACCOUNT -> Lucide.CircleUser
@@ -2419,6 +2568,8 @@ private fun groupIcon(group: SettingsGroup): ImageVector = when (group) {
     SettingsGroup.CLEANUP -> Lucide.Eraser
     SettingsGroup.LANGUAGE -> Lucide.Languages
     SettingsGroup.APPEARANCE -> Lucide.Palette
+    SettingsGroup.LIBRARY -> Lucide.ListMusic
+    SettingsGroup.ADD_ONS -> Lucide.Layers
     SettingsGroup.SYSTEM -> Lucide.Settings
     SettingsGroup.ABOUT -> Lucide.Info
     SettingsGroup.HELP -> Lucide.LifeBuoy
@@ -2436,16 +2587,21 @@ private val LocalGroupTitle = androidx.compose.runtime.compositionLocalOf<String
  * inside: the heading is its top, the sections run down it on the same
  * ground, and [groupEnd] closes it.
  */
-private fun LazyListScope.groupHeading(group: SettingsGroup) =
+private fun LazyListScope.groupHeading(group: SettingsGroup, expanded: Boolean, onToggle: () -> Unit) =
     item("group-${group.name}") {
+        val expansion = stringResource(
+            if (expanded) R.string.settings_group_expanded else R.string.settings_group_collapsed,
+        )
         Row(
             Modifier
                 .animateItem(fadeInSpec = tween(GROUP_MOTION_MS), fadeOutSpec = tween(150))
                 .fillMaxWidth()
                 .padding(start = GROUP_MARGIN, end = GROUP_MARGIN, top = 6.dp)
-                .clip(RoundedCornerShape(GROUP_CORNER, GROUP_CORNER, 0.dp, 0.dp))
+                .clip(if (expanded) RoundedCornerShape(GROUP_CORNER, GROUP_CORNER, 0.dp, 0.dp) else RoundedCornerShape(GROUP_CORNER))
+                .clickable(role = Role.Button, onClick = onToggle)
+                .semantics { stateDescription = expansion }
                 .background(groupPanel())
-                .padding(start = 18.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
+                .padding(start = 18.dp, end = 20.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -2455,6 +2611,12 @@ private fun LazyListScope.groupHeading(group: SettingsGroup) =
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f).semantics { heading() },
+            )
+            Icon(
+                if (expanded) Lucide.ChevronUp else Lucide.ChevronDown,
+                contentDescription = null,
+                tint = InkDim,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -2501,7 +2663,12 @@ private val GROUP_CORNER = 28.dp
 private const val GROUP_MOTION_MS = 220
 
 /** One of a group's sections, fading in and out as a search finds it or not. */
-private fun LazyListScope.groupItem(key: String, group: SettingsGroup, content: @Composable () -> Unit) =
+private fun LazyListScope.groupItem(
+    key: String,
+    group: SettingsGroup,
+    highlighted: Boolean,
+    content: @Composable () -> Unit,
+) =
     item(key) {
         val title = stringResource(group.title)
         // A column, not a box: some items are more than one section (the
@@ -2511,7 +2678,7 @@ private fun LazyListScope.groupItem(key: String, group: SettingsGroup, content: 
             Modifier
                 .animateItem(fadeInSpec = tween(GROUP_MOTION_MS), fadeOutSpec = tween(150))
                 .padding(horizontal = GROUP_MARGIN)
-                .background(groupPanel()),
+                .background(if (highlighted) settingsAccent().copy(alpha = 0.18f) else groupPanel()),
         ) {
             androidx.compose.runtime.CompositionLocalProvider(LocalGroupTitle provides title) { content() }
         }

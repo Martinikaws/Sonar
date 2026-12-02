@@ -27,6 +27,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import app.sonar.data.PreferencesStore.LooksOption
+import app.sonar.ui.looks.currentLooks
+import app.sonar.ui.looks.resolveLooksSeed
 
 /**
  * Glass over the album art.
@@ -71,8 +74,12 @@ fun SonarTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit,
 ) {
-    val base = app.sonar.ui.looks.looksThemeSeed(seed) ?: DefaultAccent
-    val accent = if (darkTheme) base.liftFor(DarkBase) else base.deepenFor(LightBase)
+    val looks = currentLooks()
+    val astral = LooksOption.Astral in looks
+    val useDarkTheme = astral || darkTheme
+    val pureBlack = LocalPureBlack.current
+    val base = if (astral) DefaultAccent else resolveLooksSeed(looks, seed) ?: DefaultAccent
+    val accent = if (useDarkTheme) base.liftFor(DarkBase) else base.deepenFor(LightBase)
 
     // Animated so a track change slides the accent across instead of snapping,
     // which otherwise reads as a glitch when artwork loads a beat late.
@@ -81,16 +88,17 @@ fun SonarTheme(
     // Keyed on the accent: rebuilding a ColorScheme allocates dozens of colours
     // and invalidates every composable that reads MaterialTheme, so doing it on
     // each recomposition drags the whole tree along with the seek bar.
-    val scheme = remember(animatedAccent, darkTheme) {
+    val scheme = remember(animatedAccent, useDarkTheme, astral, pureBlack) {
+        if (astral) return@remember astralColorScheme(pureBlack = pureBlack)
         // The ink and the film are the two things that change side, and both are
         // read back out of the scheme everywhere else in the app: `Ink` is the
         // scheme's own onSurface, and the glass takes a white film whenever the
         // scheme's surface is a light colour. So this is the only place that
         // knows which way round the app is.
-        val ink = if (darkTheme) DarkInk else LightInk
-        val film = if (darkTheme) DarkFilm else LightFilm
-        val filmStrong = if (darkTheme) DarkFilmStrong else LightFilmStrong
-        if (darkTheme) {
+        val ink = if (useDarkTheme) DarkInk else LightInk
+        val film = if (useDarkTheme) DarkFilm else LightFilm
+        val filmStrong = if (useDarkTheme) DarkFilmStrong else LightFilmStrong
+        if (useDarkTheme) {
             darkColorScheme(
                 primary = animatedAccent,
                 onPrimary = Color(0xFF0B0D10),
@@ -133,26 +141,31 @@ fun SonarTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as android.app.Activity).window
-            // Dark icons over a light page and light ones over a dark page:
-            // the bars sit over the artwork's own colour, which is taken in
-            // whichever direction the system asked for.
+            // System bar icons follow the effective theme, including Astral's dark palette.
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !darkTheme
-                isAppearanceLightNavigationBars = !darkTheme
+                isAppearanceLightStatusBars = !useDarkTheme
+                isAppearanceLightNavigationBars = !useDarkTheme
             }
         }
     }
 
-    CompositionLocalProvider(LocalLightTheme provides !darkTheme) {
+    CompositionLocalProvider(LocalLightTheme provides !useDarkTheme, LocalAstralLook provides astral) {
         // The listener's choice of face; see PreferencesStore.systemFont.
         val context = androidx.compose.ui.platform.LocalContext.current
         val systemFont by remember(context) {
             (context.applicationContext as? app.sonar.SonarApplication)?.preferences?.systemFont
                 ?: kotlinx.coroutines.flow.MutableStateFlow(false)
         }.collectAsState()
+        val typography = remember(astral, systemFont) {
+            when {
+                astral -> astralTypography(systemFont)
+                systemFont -> SystemTypography
+                else -> SpotTypography
+            }
+        }
         MaterialTheme(
             colorScheme = scheme,
-            typography = if (systemFont) SystemTypography else SpotTypography,
+            typography = typography,
             content = content,
         )
     }
@@ -194,7 +207,11 @@ val Ink: Color
  * menu, which is a light pane on the light side and a dark one on the dark.
  */
 val AppInk: Color
-    @Composable get() = if (lightPage()) LightInk else DarkInk
+    @Composable get() = when {
+        LocalAstralLook.current -> Color.White
+        lightPage() -> LightInk
+        else -> DarkInk
+    }
 
 /** The same, for what is said quietly. */
 val InkDim: Color
@@ -335,6 +352,7 @@ fun ChosenTheme(content: @Composable () -> Unit) {
     CompositionLocalProvider(
         androidx.compose.ui.platform.LocalConfiguration provides configuration,
         LocalPureBlack provides pureBlack,
+        LocalAstralLook provides (LooksOption.Astral in currentLooks()),
         content = content,
     )
 }

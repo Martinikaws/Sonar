@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,7 +53,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -79,6 +80,7 @@ import app.sonar.lyricsx.lyricSeekPosition
 import app.sonar.lyricsx.lyricsPosition
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -161,6 +163,7 @@ import com.composables.icons.lucide.SkipBack
 import com.composables.icons.lucide.SkipForward
 import com.composables.icons.lucide.Sparkle
 import com.composables.icons.lucide.SquarePlay
+import com.composables.icons.lucide.Download
 import kotlin.math.abs
 
 /**
@@ -345,6 +348,7 @@ fun PlayerScreen(
     onPrevious: () -> Unit,
     onSeek: (Long) -> Unit,
     onToggleShuffle: () -> Unit,
+    onSmartShuffle: (() -> Unit)? = null,
     onCycleRepeat: () -> Unit,
     queue: List<QueueEntry>,
     lyrics: app.sonar.data.Lyrics?,
@@ -1746,6 +1750,10 @@ fun PlayerScreen(
                         // centred, and beside it when the song has a video too.
                         val streamLabel by app.sonar.playback.StreamQuality.label
                             .collectAsStateWithLifecycle()
+                        // A song played from its download, not streamed: said
+                        // by the button's icon.
+                        val fromDownload by app.sonar.playback.StreamQuality.downloaded
+                            .collectAsStateWithLifecycle()
                         androidx.compose.animation.AnimatedVisibility(
                             visible = !isYouTube && streamLabel != null && !panelOpen && !sideways,
                             enter = fadeIn(tween(260)) + scaleIn(tween(260), initialScale = 0.9f),
@@ -1754,9 +1762,10 @@ fun PlayerScreen(
                             // The library's sort button: the menu grows out of
                             // it in the same liquid glass.
                             app.sonar.ui.components.GlassPullDownButton(
-                                icon = Lucide.AudioWaveform,
+                                icon = if (fromDownload) Lucide.Download else Lucide.AudioWaveform,
                                 label = streamLabel.orEmpty(),
-                                semanticLabel = stringResource(R.string.stream_quality) + ": " + streamLabel.orEmpty(),
+                                semanticLabel = stringResource(R.string.stream_quality) + ": " + streamLabel.orEmpty() +
+                                    if (fromDownload) ", " + stringResource(R.string.stream_downloaded) else "",
                                 onOpen = { qualityOpen = true },
                                 onAnchor = { qualityAnchor = it },
                                 backdrop = upperBackdrop,
@@ -1940,6 +1949,7 @@ fun PlayerScreen(
                             onNext = onNext,
                             onPrevious = onPrevious,
                             onToggleShuffle = onToggleShuffle,
+                            onSmartShuffle = onSmartShuffle,
                             onCycleRepeat = onCycleRepeat,
                             toggles = chrome,
                             showShuffle = LooksOption.Shuffle in looks,
@@ -2723,6 +2733,7 @@ internal fun Controls(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onToggleShuffle: () -> Unit,
+    onSmartShuffle: (() -> Unit)? = null,
     onCycleRepeat: () -> Unit,
     /**
      * How much of shuffle and repeat is showing, 0 to 1: they step aside with
@@ -2755,6 +2766,7 @@ internal fun Controls(
                         else -> R.string.scanfix_off
                     }),
                     smart = state.smartShuffle,
+                    onLongClick = onSmartShuffle.takeIf { togglesOn },
                     onClick = { if (togglesOn) onToggleShuffle() },
                 )
             }
@@ -2977,9 +2989,23 @@ private fun ToggleIcon(
     active: Boolean,
     playbackState: String,
     smart: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick, modifier = Modifier.semantics { stateDescription = playbackState }) {
+    Box(
+        modifier = Modifier
+            .semantics { stateDescription = playbackState }
+            .minimumInteractiveComponentSize()
+            .size(40.dp)
+            .clip(CircleShape)
+            .combinedClickable(
+                role = Role.Button,
+                onClick = onClick,
+                onLongClickLabel = if (onLongClick != null) stringResource(R.string.smart_shuffle) else null,
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
         Box(Modifier.size(if (smart) 28.dp else 22.dp)) {
         Icon(
             icon,

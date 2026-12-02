@@ -32,3 +32,5 @@ keystore.properties
 # named: a capture saved as .txt is still a capture.
 *.har
 *.har.txt
+
+/_related/

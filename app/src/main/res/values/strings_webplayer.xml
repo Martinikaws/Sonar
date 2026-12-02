@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="web_player_switch">Spotify web player for Free accounts</string>
+    <string name="web_player_switch_summary">Plays Spotify itself through its web player; YouTube Music audio takes over if it is unavailable. Premium accounts are not affected.</string>
+    <string name="web_player_sign_in">Sign in to the Spotify web player</string>
+    <string name="web_player_signed_in">Spotify web session ready</string>
+    <string name="web_player_session_ready">Signed in. Free account audio comes from Spotify.</string>
+    <string name="web_player_session_missing">Needed for the web player. Without it, YouTube Music audio is used.</string>
+</resources>
